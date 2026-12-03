@@ -18,12 +18,15 @@ import RegisterPage from "@/pages/auth/RegisterPage";
 import ForgotPasswordPage from "@/pages/auth/ForgotPasswordPage";
 import ResetPasswordPage from "@/pages/auth/ResetPasswordPage";
 import ProtectedRoute from "@/components/auth/ProtectedRoute";
+import { FEATURES } from "@/config/features";
 import AdminLayout from "@/components/layout/AdminLayout";
 import SidebarLayout from "@/components/layout/SidebarLayout";
 import HomePage from "@/pages/HomePage";
 import LandingPage from "@/pages/LandingPage";
+import VehicleDetailPage from "@/pages/VehicleDetailPage";
+import ContractsPage from "@/pages/contracts/ContractsPage";
+import ContractViewPage from "@/pages/contracts/ContractViewPage";
 import "./App.css";
-import NavBar from "@/components/layout/Navbar";
 import ChatBot from "@/components/chatbot/ChatBot";
 
 // Admin Pages
@@ -40,18 +43,6 @@ import SubscriptionManagementPage from "@/pages/admin/SubscriptionManagementPage
 
 // Components
 // ...existing code...
-
-// Component to handle conditional NavBar rendering
-const ConditionalNavBar: React.FC = () => {
-  const { settings } = useSettings();
-  const location = useLocation();
-  // Define routes where NavBar should be hidden regardless of settings
-  const authRoutes = ['/login', '/register', '/forgot-password', '/reset-password'];
-  const isAuthRoute = authRoutes.includes(location.pathname);
-  // Show NavBar based on settings and current route
-  const shouldShowNavBar = settings?.showNavBar !== false && !isAuthRoute;
-  return shouldShowNavBar ? <NavBar /> : null;
-};
 
 // Component to handle conditional ChatBot rendering
 const ConditionalChatBot: React.FC = () => {
@@ -70,7 +61,6 @@ function App() {
     <AuthProvider>
       <SettingsProvider>
         <Router>
-          <ConditionalNavBar />
           <Routes>
             {/* Owner/Dashboard Routes */}
             <Route
@@ -133,22 +123,26 @@ function App() {
                 </ProtectedRoute>
               }
             />
-            <Route
-              path="/subscription-plans"
-              element={
-                <ProtectedRoute allowedRoles={['owner']}>
-                  <SidebarLayout>
-                    <SubscriptionPlansPage />
-                  </SidebarLayout>
-                </ProtectedRoute>
-              }
-            />
+            {FEATURES.subscriptions && (
+              <Route
+                path="/subscription-plans"
+                element={
+                  <ProtectedRoute allowedRoles={['owner']}>
+                    <SidebarLayout>
+                      <SubscriptionPlansPage />
+                    </SidebarLayout>
+                  </ProtectedRoute>
+                }
+              />
+            )}
             {/* Customer Pages */}
             <Route
               path="/MyBookings"
               element={
                 <ProtectedRoute allowedRoles={['customer']}>
-                  <MyBookingsFeedbackPage />
+                  <SidebarLayout>
+                    <MyBookingsFeedbackPage />
+                  </SidebarLayout>
                 </ProtectedRoute>
               }
             />
@@ -156,7 +150,9 @@ function App() {
               path="/Vehicles"
               element={
                 <ProtectedRoute allowedRoles={['customer']}>
-                  <Vehicle />
+                  <SidebarLayout>
+                    <Vehicle />
+                  </SidebarLayout>
                 </ProtectedRoute>
               }
             />
@@ -164,7 +160,9 @@ function App() {
               path="/Booking/:vehicleId"
               element={
                 <ProtectedRoute allowedRoles={['customer']}>
-                  <BOOKINGPAGE />
+                  <SidebarLayout>
+                    <BOOKINGPAGE />
+                  </SidebarLayout>
                 </ProtectedRoute>
               }
             />
@@ -172,7 +170,9 @@ function App() {
               path="/Booking"
               element={
                 <ProtectedRoute allowedRoles={['customer']}>
-                  <BOOKINGPAGE />
+                  <SidebarLayout>
+                    <BOOKINGPAGE />
+                  </SidebarLayout>
                 </ProtectedRoute>
               }
             />
@@ -180,7 +180,9 @@ function App() {
               path="/Support"
               element={
                 <ProtectedRoute allowedRoles={['customer']}>
-                  <SupportPage />
+                  <SidebarLayout>
+                    <SupportPage />
+                  </SidebarLayout>
                 </ProtectedRoute>
               }
             />
@@ -192,6 +194,29 @@ function App() {
               path="/"
               element={<LandingPage />}
             />
+            {/* Rental contracts (owners issue, customers sign) */}
+            <Route
+              path="/contracts"
+              element={
+                <ProtectedRoute allowedRoles={['owner', 'admin', 'customer']}>
+                  <SidebarLayout>
+                    <ContractsPage />
+                  </SidebarLayout>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/contracts/:id"
+              element={
+                <ProtectedRoute allowedRoles={['owner', 'admin', 'customer']}>
+                  <SidebarLayout>
+                    <ContractViewPage />
+                  </SidebarLayout>
+                </ProtectedRoute>
+              }
+            />
+            {/* Public vehicle details (linked from landing, home and the Vehicles page) */}
+            <Route path="/vehicle/:id" element={<VehicleDetailPage />} />
             <Route
               path="/login"
               element={<LoginPage />}
@@ -303,16 +328,18 @@ function App() {
                 </ProtectedRoute>
               }
             />
-            <Route
-              path="/admin/subscriptions"
-              element={
-                <ProtectedRoute allowedRoles={['admin']}>
-                  <AdminLayout>
-                    <SubscriptionManagementPage />
-                  </AdminLayout>
-                </ProtectedRoute>
-              }
-            />
+            {FEATURES.subscriptions && (
+              <Route
+                path="/admin/subscriptions"
+                element={
+                  <ProtectedRoute allowedRoles={['admin']}>
+                    <AdminLayout>
+                      <SubscriptionManagementPage />
+                    </AdminLayout>
+                  </ProtectedRoute>
+                }
+              />
+            )}
             {/* Catch all route - redirect to home for unauthenticated users */}
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

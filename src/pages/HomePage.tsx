@@ -1,345 +1,238 @@
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import {
-  Car,
-  CreditCard,
-  MessageCircle,
-  LifeBuoy,
-  MapPin,
-  Calendar,
-  ChevronLeft,
-  ChevronRight,
-  Search,
-  Filter,
-  ArrowRight
-} from "lucide-react";
-import { apiClient, STATIC_BASE_URL } from "@/services/apiClient";
+import { CalendarCheck2, ChevronLeft, ChevronRight, Heart, LifeBuoy, SlidersHorizontal, type LucideIcon } from "lucide-react";
+import { listVehicles } from "@/services/vehicleService";
 import { useSettings } from "@/contexts/SettingContxt";
+import heroSunset from "@/assets/hero-sunset.jpg";
+import {
+  BookingWidget,
+  container,
+  Hero,
+  SectionHeading,
+  SiteFooter,
+  SiteHeader,
+  TopBar,
+  useAuthSnapshot,
+  useFavourites,
+  VehicleCard,
+  VehicleCardSkeleton,
+  type SearchValues,
+} from "@/components/landing/LandingKit";
+
+const CATEGORIES = [
+  { value: "", label: "All" },
+  { value: "suv", label: "SUV" },
+  { value: "sedan", label: "Sedan" },
+  { value: "van", label: "Van" },
+  { value: "truck", label: "Truck" },
+];
+
+const EMPTY: SearchValues = { listing: "rent", location: "", pickup: "", dropoff: "", type: "" };
 
 export default function HomePage() {
-  const [currentPage, setCurrentPage] = useState(1);
-  const [featuredVehicles, setFeaturedVehicles] = useState<any[]>([]);
-  const [pagination, setPagination] = useState({ currentPage: 1, totalPages: 1 });
-  const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState("");
-  const [location, setLocation] = useState("");
-  const [vehicleType, setVehicleType] = useState("");
-  const [pickupDate, setPickupDate] = useState("");
-  const [returnDate, setReturnDate] = useState("");
   const navigate = useNavigate();
-  const { settings, formatPrice } = useSettings();
+  const { formatPrice } = useSettings();
+  const { user } = useAuthSnapshot();
+  const { favs, toggle } = useFavourites();
 
-  const isDark = settings?.darkMode;
-
-  const bg = isDark ? "bg-[#0f1115] text-[#e7e7e7]" : "bg-[#f7f2ea] text-[#1f1b16]";
-  const panel = isDark ? "bg-[#141823] border-white/10" : "bg-white/70 border-black/5";
-  const card = isDark ? "bg-[#141823] border-white/10" : "bg-white border-black/5";
-  const subtle = isDark ? "text-white/70" : "text-[#5b5047]";
-  const accent = isDark ? "text-[#f6a13a]" : "text-[#b35b15]";
-  const accentBg = isDark ? "bg-[#f6a13a] text-black" : "bg-[#b35b15] text-white";
-
-  const quickActions = [
-    {
-      label: "My Bookings",
-      desc: "View active rentals",
-      icon: <Car className={`w-5 h-5 ${accent}`} />,
-      onClick: (nav: (path: string) => void) => nav("/customer/my-bookings"),
-    },
-    {
-      label: "Payment Methods",
-      desc: "Manage payments",
-      icon: <CreditCard className={`w-5 h-5 ${accent}`} />,
-      onClick: undefined,
-    },
-    {
-      label: "Feedback",
-      desc: "Rate your experience",
-      icon: <MessageCircle className={`w-5 h-5 ${accent}`} />,
-      onClick: undefined,
-    },
-    {
-      label: "Support",
-      desc: "Get help 24/7",
-      icon: <LifeBuoy className={`w-5 h-5 ${accent}`} />,
-      onClick: (nav: (path: string) => void) => nav("/customer/support"),
-    },
-  ];
+  const [vehicles, setVehicles] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [query, setQuery] = useState<SearchValues>(EMPTY);
 
   useEffect(() => {
-    const fetchVehicles = async () => {
+    let cancelled = false;
+    (async () => {
       setLoading(true);
-      const params = new URLSearchParams();
-      params.append("page", String(currentPage));
-      params.append("limit", "9");
-      if (search) params.append("search", search);
-      if (location) params.append("location", location);
-      if (vehicleType) params.append("type", vehicleType);
-      if (pickupDate) params.append("pickupDate", pickupDate);
-      if (returnDate) params.append("returnDate", returnDate);
-
+      const withDates = query.listing === "rent" && query.pickup && query.dropoff;
       try {
-        const res = await apiClient.get<any>(`/vehicles?${params.toString()}`);
-        if (res && res.success && res.data && Array.isArray(res.data.vehicles)) {
-          setFeaturedVehicles(res.data.vehicles);
-          setPagination(res.data.pagination);
-        } else {
-          setFeaturedVehicles([]);
-          setPagination({ currentPage: 1, totalPages: 1 });
-        }
-      } catch (error) {
-        console.error("Error fetching vehicles:", error);
-        setFeaturedVehicles([]);
+        const res = await listVehicles({
+          page,
+          limit: 12,
+          type: query.type || undefined,
+          location: query.location.trim() || undefined,
+          listing_type: query.listing,
+          pickupDate: withDates ? query.pickup : undefined,
+          returnDate: withDates ? query.dropoff : undefined,
+        });
+        if (cancelled) return;
+        setVehicles(res.vehicles);
+        setTotalPages(res.totalPages);
+      } catch {
+        if (!cancelled) setVehicles([]);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-      setLoading(false);
+    })();
+    return () => {
+      cancelled = true;
     };
-    fetchVehicles();
-  }, [currentPage, search, location, vehicleType, pickupDate, returnDate]);
+  }, [page, query]);
 
-  const getImageUrl = (img: string | null | undefined) => {
-    if (!img) return "https://placehold.co/600x400?text=No+Image";
-    if (img.startsWith("http://") || img.startsWith("https://")) return img;
-    const normalizedImg = img.startsWith("/") ? img : `/${img}`;
-    return `${STATIC_BASE_URL}${normalizedImg}`;
-  };
+  // The API filters by type, location and listing type; this only guards
+  // against older records that have no listing_type set.
+  const shown = useMemo(
+    () => vehicles.filter((v) => (v.listing_type === "sale" ? "sale" : "rent") === query.listing),
+    [vehicles, query.listing]
+  );
 
-  const parseVehicleImages = (images: any) => {
-    let parsedImages: any[] = [];
-    try {
-      if (Array.isArray(images)) {
-        parsedImages = parsedImages.concat(images);
-      } else if (images && typeof images === "string" && images.trim() !== "") {
-        parsedImages = JSON.parse(images);
-      }
-    } catch (e) {
-      console.error("Failed to parse images:", e);
-    }
-    return parsedImages;
+  const firstName = user?.first_name || user?.name?.split(" ")[0];
+  const priceOf = (v: any) =>
+    formatPrice(Number(v.listing_type === "sale" ? v.selling_price : v.price ?? v.daily_rate) || 0);
+
+  const quickLinks: { icon: LucideIcon; title: string; body: string; to: string; badge?: number }[] = [
+    { icon: CalendarCheck2, title: "My bookings", body: "Upcoming trips and receipts", to: "/MyBookings" },
+    { icon: Heart, title: "Saved cars", body: "Cars you've hearted", to: "/Vehicles?saved=1", badge: favs.size || undefined },
+    { icon: SlidersHorizontal, title: "Advanced search", body: "Price, brand, fuel and map", to: "/Vehicles" },
+    { icon: LifeBuoy, title: "Support", body: "Help with a booking", to: "/Support" },
+  ];
+
+  const updateQuery = (patch: Partial<SearchValues>) => {
+    setQuery((q) => ({ ...q, ...patch }));
+    setPage(1);
   };
 
   return (
-    <div className={`min-h-screen ${bg}`}>
-      <div className="relative overflow-hidden">
-        <div className="absolute -top-24 -right-24 h-72 w-72 rounded-full bg-gradient-to-br from-[#f6a13a]/30 to-transparent blur-3xl" />
-        <div className="absolute top-40 -left-32 h-96 w-96 rounded-full bg-gradient-to-br from-[#2b7a78]/25 to-transparent blur-3xl" />
+    <div className="lp-page min-h-screen font-sans antialiased">
+      <TopBar />
+      <SiteHeader />
 
-        <main className="max-w-7xl mx-auto px-6 pt-16 pb-12 relative z-10">
-          <div className="grid lg:grid-cols-[1.1fr_0.9fr] gap-8 items-center">
-            <div className="space-y-6">
-              <div className={`inline-flex items-center gap-2 px-4 py-2 rounded-full border ${panel}`}>
-                <span className={`text-xs font-bold tracking-[0.2em] uppercase ${accent}`}>Customer dashboard</span>
-              </div>
-              <h1 className="text-4xl md:text-6xl font-black leading-tight tracking-tight">
-                Find your next ride
-                <span className={`block ${accent}`}>without the noise.</span>
-              </h1>
-              <p className={`text-lg max-w-xl ${subtle}`}>
-                Search by date, location, and vehicle type. Book instantly with clear pricing and verified owners.
-              </p>
-            </div>
-            <div className={`rounded-[2.5rem] border p-6 ${card}`}>
-              <div className="text-sm font-bold mb-4">Quick actions</div>
-              <div className="grid grid-cols-2 gap-4">
-                {quickActions.map((action, i) => (
-                  <button
-                    key={i}
-                    onClick={action.onClick ? () => action.onClick(navigate) : undefined}
-                    className={`rounded-2xl border p-4 text-left transition hover:-translate-y-1 ${panel}`}
-                  >
-                    <div className="flex items-center gap-2">
-                      {action.icon}
-                      <div className="font-bold text-sm">{action.label}</div>
-                    </div>
-                    <div className={`text-xs mt-2 ${subtle}`}>{action.desc}</div>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
+      <Hero
+        image={heroSunset}
+        focal="55% 70%"
+        eyebrow={firstName ? `Welcome back, ${firstName}` : "Welcome back"}
+        lineOne="Where are you"
+        lineTwo={
+          <>
+            driving <span className="text-lp-accent">next?</span>
+          </>
+        }
+        body="Search by area and dates to see what's free right now, then book in a couple of taps."
+        cta="Browse all cars"
+        onCta={() => navigate("/Vehicles")}
+      />
 
-          <div className={`mt-10 rounded-[2.5rem] border p-6 ${card}`}>
-            <form
-              className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-6 gap-4"
-              onSubmit={(e) => {
-                e.preventDefault();
-                setCurrentPage(1);
-              }}
-            >
-              <div className="relative xl:col-span-2">
-                <Search className={`absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 ${subtle}`} />
-                <input
-                  type="text"
-                  placeholder="Search make, model"
-                  className={`w-full h-12 pl-12 pr-4 rounded-2xl border ${panel} outline-none`}
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                />
-              </div>
-              <div className="relative">
-                <MapPin className={`absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 ${subtle}`} />
-                <input
-                  type="text"
-                  placeholder="Location"
-                  className={`w-full h-12 pl-12 pr-4 rounded-2xl border ${panel} outline-none`}
-                  value={location}
-                  onChange={(e) => setLocation(e.target.value)}
-                />
-              </div>
-              <div className="relative">
-                <Calendar className={`absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 ${subtle}`} />
-                <input
-                  type="date"
-                  className={`w-full h-12 pl-12 pr-4 rounded-2xl border ${panel} outline-none`}
-                  value={pickupDate}
-                  onChange={(e) => setPickupDate(e.target.value)}
-                />
-              </div>
-              <div className="relative">
-                <Calendar className={`absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 ${subtle}`} />
-                <input
-                  type="date"
-                  className={`w-full h-12 pl-12 pr-4 rounded-2xl border ${panel} outline-none`}
-                  value={returnDate}
-                  onChange={(e) => setReturnDate(e.target.value)}
-                />
-              </div>
-              <button type="submit" className={`h-12 rounded-2xl font-bold inline-flex items-center justify-center gap-2 ${accentBg}`}>
-                <Filter className="w-4 h-4" />
-                Filter
-              </button>
-            </form>
-          </div>
-        </main>
-      </div>
+      <BookingWidget
+        initial={query}
+        onSearch={(v) => {
+          updateQuery(v);
+          document.getElementById("fleet")?.scrollIntoView({ behavior: "smooth" });
+        }}
+      />
 
-      <section className="max-w-7xl mx-auto px-6 pb-20">
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 mb-8">
-          <h2 className="text-3xl md:text-4xl font-black">Available fleet</h2>
-          <div className={`relative rounded-2xl border ${panel}`}>
-            <select
-              className={`h-12 w-56 pl-4 pr-12 appearance-none bg-transparent text-sm font-bold outline-none cursor-pointer ${subtle}`}
-              value={vehicleType}
-              onChange={(e) => {
-                setVehicleType(e.target.value);
-                setCurrentPage(1);
-              }}
-            >
-              <option value="">All categories</option>
-              <option value="suv">SUV</option>
-              <option value="sedan">Sedan</option>
-              <option value="van">Van</option>
-              <option value="truck">Truck</option>
-            </select>
-            <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none">
-              <ChevronRight className={`w-4 h-4 rotate-90 ${subtle}`} />
-            </div>
-          </div>
-        </div>
+      <section className={`${container} grid gap-4 py-12 sm:grid-cols-2 lg:grid-cols-4`} aria-label="Shortcuts">
+        {quickLinks.map(({ icon: Icon, title, body, to, badge }) => (
+          <button
+            key={title}
+            type="button"
+            onClick={() => navigate(to)}
+            className="group flex items-center gap-4 rounded-xl border border-lp-line bg-lp-surface p-4 text-left transition hover:border-lp-accent/60"
+          >
+            <span className="relative grid size-12 shrink-0 place-items-center rounded-xl bg-lp-accent-soft">
+              <Icon className="size-5 text-lp-accent-ink" strokeWidth={1.7} />
+              {badge && (
+                <span className="absolute -right-1.5 -top-1.5 grid h-5 min-w-5 place-items-center rounded-full bg-lp-accent px-1 text-[10.5px] font-semibold text-white">
+                  {badge}
+                </span>
+              )}
+            </span>
+            <span className="min-w-0">
+              <span className="block text-[14px] font-semibold text-lp-text">{title}</span>
+              <span className="block truncate text-[12px] text-lp-muted">{body}</span>
+            </span>
+          </button>
+        ))}
+      </section>
 
-        {loading ? (
-          <div className={`rounded-[2.5rem] border p-12 text-center ${panel}`}>
-            <div className="inline-flex items-center gap-3">
-              <div className={`w-10 h-10 border-2 border-transparent border-t-current rounded-full animate-spin ${accent}`} />
-              <span className="font-semibold">Loading vehicles...</span>
-            </div>
-          </div>
-        ) : featuredVehicles.length === 0 ? (
-          <div className={`rounded-[2.5rem] border p-12 text-center ${panel}`}>
-            <h3 className="text-2xl font-black">No vehicles found</h3>
-            <p className={`mt-2 ${subtle}`}>Try adjusting filters or search again.</p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-8">
-            {featuredVehicles.map((vehicle, i) => {
-              const images = parseVehicleImages(vehicle.images);
-              const imageUrl = getImageUrl(images[0]);
-              const isForSale = vehicle.listing_type === "sale";
-              return (
-                <div key={i} className={`rounded-[2.5rem] border overflow-hidden ${card} transition hover:-translate-y-1`}>
-                  <div className="relative">
-                    <img
-                      src={imageUrl}
-                      alt={vehicle.name}
-                      className="w-full h-56 object-cover"
-                      onError={(e) => {
-                        (e.target as HTMLImageElement).src = "https://placehold.co/600x400?text=No+Image";
-                      }}
-                    />
-                    <div className="absolute top-4 left-4 flex items-center gap-2">
-                      <span className={`px-3 py-1 rounded-full text-xs font-bold border ${panel}`}>
-                        {vehicle.status}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="p-6 space-y-4">
-                    <div className="flex items-start justify-between gap-4">
-                      <div>
-                        <div className={`text-xs font-bold uppercase tracking-widest ${accent}`}>{vehicle.make}</div>
-                        <div className="text-2xl font-black">{vehicle.model}</div>
-                      </div>
-                      <div className={`px-3 py-2 rounded-full text-xs font-bold border ${panel}`}>
-                        {Number(vehicle.rating || 0).toFixed(1)} rating
-                      </div>
-                    </div>
-
-                    <div className={`text-sm ${subtle}`}>{vehicle.location_address || "Location not set"}</div>
-
-                    <div className="flex items-center justify-between pt-2">
-                      <div>
-                        <div className={`text-xs font-bold uppercase tracking-widest ${subtle}`}>
-                          {isForSale ? "Price" : "Per day"}
-                        </div>
-                      <div className={`text-2xl font-black ${accent}`}>
-                          {isForSale
-                            ? formatPrice(vehicle.selling_price)
-                            : formatPrice(vehicle.price ?? (vehicle as any).daily_rate ?? 0)}
-                        </div>
-                      </div>
-                      <button
-                        className={`px-5 py-3 rounded-2xl font-bold inline-flex items-center gap-2 ${accentBg}`}
-                        onClick={() => navigate(`/Booking/${vehicle.id}`, { state: { vehicle } })}
-                      >
-                        {isForSale ? "Buy" : "Book"}
-                        <ArrowRight className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {!loading && pagination.totalPages > 1 && (
-          <div className="flex flex-wrap items-center justify-center gap-3 mt-10">
-            <button
-              className={`px-4 py-2 rounded-xl border font-bold ${panel} disabled:opacity-50`}
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              disabled={pagination.currentPage === 1}
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            {Array.from({ length: pagination.totalPages }, (_, i) => (
+      <section id="fleet" className={`${container} scroll-mt-24 pb-24`}>
+        <SectionHeading
+          eyebrow={
+            query.listing === "sale"
+              ? "Cars for sale"
+              : query.pickup && query.dropoff
+                ? `Free ${query.pickup} → ${query.dropoff}`
+                : "Ready to drive"
+          }
+          title={query.location ? `Available near ${query.location}` : "Available fleet"}
+        >
+          <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Vehicle category">
+            {CATEGORIES.map((c) => (
               <button
-                key={i + 1}
-                onClick={() => setCurrentPage(i + 1)}
-                className={`w-10 h-10 rounded-xl font-bold border ${
-                  currentPage === i + 1 ? accentBg : panel
+                key={c.value || "all"}
+                type="button"
+                role="radio"
+                aria-checked={query.type === c.value}
+                onClick={() => updateQuery({ type: c.value })}
+                className={`h-9 rounded-lg px-4 text-[12.5px] font-semibold transition ${
+                  query.type === c.value
+                    ? "bg-lp-accent text-white"
+                    : "border border-lp-line text-lp-text hover:border-lp-accent hover:text-lp-accent-ink"
                 }`}
               >
-                {i + 1}
+                {c.label}
               </button>
             ))}
-            <button
-              className={`px-4 py-2 rounded-xl border font-bold ${panel} disabled:opacity-50`}
-              onClick={() => setCurrentPage((p) => Math.min(p + 1, pagination.totalPages))}
-              disabled={pagination.currentPage === pagination.totalPages}
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
           </div>
+        </SectionHeading>
+
+        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
+          {loading ? (
+            Array.from({ length: 8 }, (_, i) => <VehicleCardSkeleton key={i} />)
+          ) : shown.length ? (
+            shown.map((v) => (
+              <VehicleCard
+                key={v.id}
+                vehicle={v}
+                price={priceOf(v)}
+                favourite={favs.has(String(v.id))}
+                onFavourite={() => toggle(v.id)}
+                onBook={() => navigate(`/vehicle/${v.id}`, { state: { vehicle: v } })}
+              />
+            ))
+          ) : (
+            <div className="col-span-full rounded-xl border border-lp-line bg-lp-surface px-6 py-16 text-center">
+              <p className="text-[15px] font-semibold">No cars match that search.</p>
+              <p className="mt-1 text-[13px] text-lp-muted">Try another area, different dates or a wider category.</p>
+              <button
+                type="button"
+                onClick={() => updateQuery(EMPTY)}
+                className="mt-4 text-[13px] font-semibold text-lp-accent-ink hover:underline"
+              >
+                Clear search
+              </button>
+            </div>
+          )}
+        </div>
+
+        {!loading && totalPages > 1 && (
+          <nav className="mt-10 flex items-center justify-center gap-4 text-[13px]" aria-label="Pagination">
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              disabled={page === 1}
+              aria-label="Previous page"
+              className="grid size-10 place-items-center rounded-lg border border-lp-line transition hover:border-lp-accent disabled:opacity-30"
+            >
+              <ChevronLeft className="size-4" />
+            </button>
+            <span className="tabular-nums text-lp-muted">
+              Page <span className="font-semibold text-lp-text">{page}</span> of {totalPages}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              disabled={page === totalPages}
+              aria-label="Next page"
+              className="grid size-10 place-items-center rounded-lg border border-lp-line transition hover:border-lp-accent disabled:opacity-30"
+            >
+              <ChevronRight className="size-4" />
+            </button>
+          </nav>
         )}
       </section>
+
+      <SiteFooter />
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { FEATURES } from "@/config/features";
 import {
   BarChart2,
   ClipboardList,
@@ -70,23 +71,23 @@ const defaultStats = [
 const quickActions = [
   {
     label: "Add Vehicle",
-    icon: <Plus className="w-7 h-7 text-green-600" />,
-    border: "border-green-200",
+    icon: <Plus className="w-7 h-7 text-foreground" />,
+    border: "border-transparent",
   },
   {
     label: "Add User",
-    icon: <UserPlus className="w-7 h-7 text-blue-600" />,
-    border: "border-blue-200",
+    icon: <UserPlus className="w-7 h-7 text-foreground" />,
+    border: "border-transparent",
   },
   {
     label: "Generate Report",
-    icon: <FileText className="w-7 h-7 text-green-700" />,
-    border: "border-green-200",
+    icon: <FileText className="w-7 h-7 text-foreground" />,
+    border: "border-transparent",
   },
   {
     label: "Settings",
-    icon: <Settings className="w-7 h-7 text-blue-700" />,
-    border: "border-blue-200",
+    icon: <Settings className="w-7 h-7 text-foreground" />,
+    border: "border-transparent",
   },
 ];
 
@@ -112,7 +113,7 @@ const AdminDashboard: React.FC = () => {
     { icon: <PieChart className="w-5 h-5" />, label: "Reports & Analytics", to: "/admin/reports" },
     { icon: <MessageCircle className="w-5 h-5" />, label: "Disputes & Support", to: "/admin/disputes" },
     { icon: <Sliders className="w-5 h-5" />, label: "System Settings", to: "/admin/settings" },
-    { icon: <CreditCard className="w-5 h-5" />, label: "Subscription Management", to: "/admin/subscriptions" },
+    ...(FEATURES.subscriptions ? [{ icon: <CreditCard className="w-5 h-5" />, label: "Subscription Management", to: "/admin/subscriptions" }] : []),
     { icon: <AlertCircle className="w-5 h-5" />, label: "Notifications Center", to: "/admin/notifications" },
     { icon: <User className="w-5 h-5" />, label: t.profile || "Profile & Account", to: "/profile" },
   ];
@@ -330,7 +331,7 @@ const AdminDashboard: React.FC = () => {
             {quickActions.map((action, i) => (
               <button
                 key={i}
-                className={`flex flex-col items-center justify-center border-2 ${action.border} rounded-lg py-6 shadow transition ${settings.darkMode
+                className={`flex flex-col items-center justify-center border ${action.border} rounded-lg py-6 transition hover:shadow-lg ${settings.darkMode
                   ? 'bg-gray-800 hover:bg-gray-700'
                   : 'bg-white hover:bg-gray-50'
                   }`}
@@ -355,16 +356,16 @@ const AdminDashboard: React.FC = () => {
             <div className="h-48 md:h-72">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={trendsData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke={settings.darkMode ? '#374151' : '#e5e7eb'} />
-                  <XAxis dataKey="month" stroke={settings.darkMode ? '#9ca3af' : '#6b7280'} />
-                  <YAxis yAxisId="left" stroke={settings.darkMode ? '#9ca3af' : '#6b7280'} />
-                  <YAxis yAxisId="right" orientation="right" stroke={settings.darkMode ? '#9ca3af' : '#6b7280'} />
+                  <CartesianGrid strokeDasharray="3 3" stroke={settings.darkMode ? '#2a2a2a' : '#ececec'} />
+                  <XAxis dataKey="month" stroke={settings.darkMode ? '#8f8f8f' : '#8a8a8a'} />
+                  <YAxis yAxisId="left" stroke={settings.darkMode ? '#8f8f8f' : '#8a8a8a'} />
+                  <YAxis yAxisId="right" orientation="right" stroke={settings.darkMode ? '#8f8f8f' : '#8a8a8a'} />
                   <Tooltip
                     contentStyle={{
-                      backgroundColor: settings.darkMode ? '#374151' : '#ffffff',
-                      border: `1px solid ${settings.darkMode ? '#4b5563' : '#e5e7eb'}`,
+                      backgroundColor: settings.darkMode ? '#1b1b1b' : '#ffffff',
+                      border: `1px solid ${settings.darkMode ? '#2a2a2a' : '#e6e6e6'}`,
                       borderRadius: '8px',
-                      color: settings.darkMode ? '#f9fafb' : '#1f2937'
+                      color: settings.darkMode ? '#f2f2f2' : '#141414'
                     }}
                     formatter={(value, name) => {
                       if (name === 'Revenue (RWF)') {
@@ -382,7 +383,7 @@ const AdminDashboard: React.FC = () => {
                     yAxisId="left"
                     type="monotone"
                     dataKey="bookings"
-                    stroke="#4c5fa3"
+                    stroke="var(--chart-1)"
                     strokeWidth={3}
                     dot={{ r: 4 }}
                     name="Bookings"
@@ -391,7 +392,7 @@ const AdminDashboard: React.FC = () => {
                     yAxisId="right"
                     type="monotone"
                     dataKey="revenue"
-                    stroke="#f59e0b"
+                    stroke="var(--chart-2)"
                     strokeWidth={3}
                     dot={{ r: 4 }}
                     name="Revenue (RWF)"

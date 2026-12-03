@@ -385,7 +385,7 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({ children }
     const root = document.documentElement;
     const body = document.body;
 
-    if (settings.darkMode) {
+    if (currentSettings.darkMode) {
       root.classList.add('dark');
       root.style.colorScheme = 'dark';
       body.classList.add('dark');
@@ -432,11 +432,11 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({ children }
     }
 
     // Apply language
-    root.setAttribute('lang', settings.language);
+    root.setAttribute('lang', currentSettings.language);
 
     // Set document direction (for RTL languages if needed)
     const rtlLanguages = ['ar', 'he', 'fa'];
-    if (rtlLanguages.includes(settings.language)) {
+    if (rtlLanguages.includes(currentSettings.language)) {
       root.setAttribute('dir', 'rtl');
     } else {
       root.setAttribute('dir', 'ltr');
@@ -444,11 +444,11 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({ children }
 
     // Dispatch custom events for components to react to changes
     window.dispatchEvent(new CustomEvent('themeChanged', {
-      detail: { darkMode: settings.darkMode }
+      detail: { darkMode: currentSettings.darkMode }
     }));
 
     window.dispatchEvent(new CustomEvent('languageChanged', {
-      detail: { language: settings.language, translations: t }
+      detail: { language: currentSettings.language, translations: t }
     }));
   };
 

@@ -1,185 +1,232 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { CreditCard, Check, Loader2, Info } from 'lucide-react';
-import { apiClient } from '@/services/apiClient';
-import { Button } from '@/components/ui/button';
-import { useAuth } from '@/contexts/AuthContext';
+import React, { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
+import { Check, CreditCard, Crown, Smartphone } from "lucide-react";
+import { useSettings } from "@/contexts/SettingContxt";
+import { errorText, ownerApi } from "@/services/ownerService";
+import { Button, Field, fieldCls, fmtDate, Modal, Page, PageHeader, Panel, Skeleton, Tabs } from "@/components/dashboard/kit";
 
-const plans = [
-  { id: 'basic', name: 'Basic Plan', amount: 50000, description: 'Up to 5 vehicles', features: ['Listing up to 5 vehicles', 'Basic analytics', 'Standard support'] },
-  { id: 'premium', name: 'Premium Plan', amount: 100000, description: 'Unlimited vehicles', features: ['Unlimited vehicle listings', 'Advanced analytics', 'Priority support', 'Featured listings'] },
-];
+type Method = "mobile" | "card";
 
 const SubscriptionPlansPage: React.FC = () => {
-  const [selectedPlan, setSelectedPlan] = useState<string>('basic');
-  const [loading, setLoading] = useState(false);
-  const [phone, setPhone] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
-  const { user } = useAuth();
-  const navigate = useNavigate();
+  const { formatPrice } = useSettings();
+  const [plans, setPlans] = useState<any[]>([]);
+  const [current, setCurrent] = useState<any>(null);
+  const [history, setHistory] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [choosing, setChoosing] = useState<any | null>(null);
+  const [method, setMethod] = useState<Method>("mobile");
+  const [phone, setPhone] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
-  const [paymentMethod, setPaymentMethod] = useState<'mobile' | 'card'>('mobile');
-
-  const handleSubscribe = async () => {
-    if (paymentMethod === 'mobile' && !phone) {
-      setError('Phone number is required for mobile payment');
-      return;
-    }
-
-    setLoading(true);
-    setError(null);
+  const load = useCallback(async () => {
     try {
-      const response = await apiClient.post<any>('/subscriptions/subscribe', {
-        planId: selectedPlan,
-        phoneNumber: phone,
-        paymentMethod
-      });
-
-      if (response.success) {
-        if (paymentMethod === 'card' && response.data.paymentLink) {
-          // Redirect to Flutterwave Hosted Payment Page
-          window.location.href = response.data.paymentLink;
-          return;
-        }
-
-        setSuccess('Subscription payment initiated! Please check your phone to confirm.');
-        setTimeout(() => navigate('/dashboard'), 5000);
-      } else {
-        setError(response.message || 'Subscription failed');
-      }
-    } catch (err: any) {
-      setError(err.message || 'An error occurred during subscription');
+      const [p, s, h] = await Promise.all([ownerApi.plans(), ownerApi.subscription(), ownerApi.subscriptionHistory()]);
+      setPlans(p);
+      setCurrent(s);
+      setHistory(h);
+    } catch (e) {
+      toast.error(errorText(e, "We couldn't load your plan."));
     } finally {
       setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const free = !!current?.free_mode;
+  const activeId = current?.is_active ? current.plan_id : null;
+
+  const start = async (plan: any) => {
+    if (free) return subscribe(plan);
+    setChoosing(plan);
+  };
+
+  const subscribe = async (plan: any) => {
+    if (!free && method === "mobile" && phone.replace(/\D/g, "").length < 10) return toast.error("Enter the mobile money number to charge.");
+    setSubmitting(true);
+    try {
+      const res = await ownerApi.subscribe({ planId: plan.id, ...(free ? {} : { paymentMethod: method, phoneNumber: phone }) });
+      if (res?.paymentLink) {
+        window.location.href = res.paymentLink; // card checkout
+        return;
+      }
+      toast.success(res?.activated ? `${plan.name} is active.` : "Confirm the payment on your phone to activate your plan.");
+      setChoosing(null);
+      await load();
+    } catch (e) {
+      toast.error(errorText(e));
+    } finally {
+      setSubmitting(false);
     }
   };
 
   return (
-    <div className="p-4 md:p-8 max-w-4xl mx-auto pb-20">
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold text-gray-900">Subscription Plans</h1>
-        <p className="text-gray-500 mt-2">Choose the best plan for your fleet management needs.</p>
-      </div>
+    <Page className="max-w-[1000px]">
+      <PageHeader title="Subscription" subtitle="Plans for listing your cars on AutoFleet Hub." />
 
-      {success && (
-        <div className="mb-6 p-4 bg-green-50 border border-green-200 text-green-700 rounded-xl flex items-center gap-3">
-          <Check className="w-5 h-5" />
-          {success}
-        </div>
-      )}
-
-      {error && (
-        <div className="mb-6 p-4 bg-red-50 border border-red-200 text-red-700 rounded-xl flex items-center gap-3">
-          <Info className="w-5 h-5" />
-          {error}
-        </div>
-      )}
-
-      <div className="grid md:grid-cols-2 gap-6 mb-10">
-        {plans.map((plan) => (
-          <div 
-            key={plan.id}
-            onClick={() => setSelectedPlan(plan.id)}
-            className={`p-6 border-2 rounded-2xl cursor-pointer transition-all relative ${
-              selectedPlan === plan.id 
-              ? 'border-blue-500 bg-blue-50 bg-opacity-30 shadow-md' 
-              : 'border-gray-200 hover:border-gray-300'
-            }`}
-          >
-            {selectedPlan === plan.id && (
-              <div className="absolute top-4 right-4 bg-blue-500 text-white rounded-full p-1">
-                <Check className="w-4 h-4" />
+      {/* Current plan */}
+      <Panel className="mb-3">
+        {loading ? (
+          <Skeleton className="h-16" />
+        ) : current?.is_active ? (
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <span className="grid size-11 place-items-center rounded-full bg-foreground text-background">
+                <Crown className="size-5" />
+              </span>
+              <div>
+                <p className="text-[15px] font-semibold">{current.plan_name}</p>
+                <p className="text-[12.5px] text-muted-foreground">
+                  Active until {fmtDate(current.end_date, { day: "numeric", month: "long", year: "numeric" })} · {current.days_left} day{current.days_left === 1 ? "" : "s"} left
+                </p>
               </div>
-            )}
-            <h3 className="text-xl font-bold text-gray-900 mb-2">{plan.name}</h3>
-            <div className="flex items-baseline gap-1 mb-4">
-              <span className="text-3xl font-bold text-blue-600 font-mono">{plan.amount.toLocaleString()}</span>
-              <span className="text-gray-500 text-sm">RWF / month</span>
             </div>
-            <p className="text-sm text-gray-600 mb-6">{plan.description}</p>
-            <ul className="space-y-3">
-              {plan.features.map((feature, i) => (
-                <li key={i} className="flex items-center gap-2 text-sm text-gray-700">
-                  <div className="w-1.5 h-1.5 bg-blue-500 rounded-full" />
-                  {feature}
-                </li>
-              ))}
-            </ul>
+            <div className="w-full max-w-[220px]">
+              <div className="mb-1 flex justify-between text-[11.5px] text-muted-foreground">
+                <span>Period used</span>
+                <span className="tabular-nums">{Math.max(0, 30 - current.days_left)}/30 days</span>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                <div className="h-full rounded-full bg-foreground" style={{ width: `${Math.min(100, ((30 - current.days_left) / 30) * 100)}%` }} />
+              </div>
+            </div>
           </div>
-        ))}
-      </div>
+        ) : (
+          <div>
+            <p className="text-[15px] font-semibold">No active plan</p>
+            <p className="mt-0.5 text-[12.5px] text-muted-foreground">
+              {current?.status && current.status !== "none" ? `Your last plan ended ${fmtDate(current.end_date, { day: "numeric", month: "long" })}. ` : ""}
+              Pick a plan below{free ? " — plans are free during the launch period." : "."}
+            </p>
+          </div>
+        )}
+      </Panel>
 
-      <div className="bg-white p-6 rounded-2xl border border-gray-200 shadow-sm max-w-md">
-        <h4 className="font-bold text-gray-900 mb-6 flex items-center gap-2">
-          <CreditCard className="w-5 h-5 text-blue-600" />
-          Payment Method
-        </h4>
-        
-        <div className="flex gap-4 mb-6">
-          <button
-            onClick={() => setPaymentMethod('mobile')}
-            className={`flex-1 py-3 px-4 rounded-xl border-2 transition-all flex flex-col items-center gap-2 ${
-              paymentMethod === 'mobile' ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-gray-100 bg-gray-50 text-gray-500'
-            }`}
-          >
-            <span className="font-bold text-sm">Mobile Money</span>
-          </button>
-          <button
-            onClick={() => setPaymentMethod('card')}
-            className={`flex-1 py-3 px-4 rounded-xl border-2 transition-all flex flex-col items-center gap-2 ${
-              paymentMethod === 'card' ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-gray-100 bg-gray-50 text-gray-500'
-            }`}
-          >
-            <span className="font-bold text-sm">Debit/Credit Card</span>
-          </button>
-        </div>
-
-        <div className="space-y-4">
-          {paymentMethod === 'mobile' && (
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Mobile Money Number
-              </label>
-              <input 
-                type="tel" 
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="078XXXXXXX"
-                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all"
-              />
-            </div>
-          )}
-
-          {paymentMethod === 'card' && (
-            <div className="p-4 bg-gray-50 rounded-lg border border-gray-200">
-              <p className="text-xs text-gray-600 mb-2">You will be redirected to Flutterwave secure payment page to complete your transaction using your Debit or Credit card.</p>
-              <div className="flex items-center gap-2">
-                <img src="https://brand.mastercard.com/content/dam/mccom/brandcenter/thumbnails/mastercard_vrt_pos_92px_2x.png" className="h-6" alt="Mastercard" />
-                <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/5/5e/Visa_Inc._logo.svg/2560px-Visa_Inc._logo.svg.png" className="h-4" alt="Visa" />
+      {/* Plans */}
+      <div className="grid gap-3 md:grid-cols-2">
+        {(loading ? [null, null] : plans).map((p, i) =>
+          !p ? (
+            <Skeleton key={i} className="h-72 rounded-[8px]" />
+          ) : (
+            <section key={p.id} className={`flex flex-col rounded-[8px] bg-card p-6 ${activeId === p.id ? "ring-2 ring-foreground" : ""}`}>
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-[16px] font-semibold">{p.name}</h2>
+                  <p className="text-[12.5px] text-muted-foreground">{p.description}</p>
+                </div>
+                {activeId === p.id && <span className="rounded-full bg-foreground px-2.5 py-0.5 text-[11px] font-medium text-background">Current plan</span>}
               </div>
-            </div>
-          )}
-
-          <Button 
-            onClick={handleSubscribe}
-            disabled={loading || !!success}
-            className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-6 rounded-xl transition-all"
-          >
-            {loading ? (
-              <><Loader2 className="w-5 h-5 animate-spin mr-2" /> Processing...</>
-            ) : (
-              `Pay ${plans.find(p => p.id === selectedPlan)?.amount.toLocaleString()} RWF`
-            )}
-          </Button>
-          <p className="text-[10px] text-gray-500 text-center">
-            {paymentMethod === 'mobile' 
-              ? 'You will receive a push notification on your phone to authorize the payment.'
-              : 'Secure payment processed by Flutterwave.'}
-          </p>
-        </div>
+              <p className="mt-5">
+                {free ? (
+                  <>
+                    <span className="text-[28px] font-semibold tracking-[-0.02em]">Free</span>
+                    <span className="ml-2 text-[13px] text-muted-foreground line-through">{formatPrice(p.amount)}</span>
+                  </>
+                ) : (
+                  <span className="text-[28px] font-semibold tracking-[-0.02em] tabular-nums">{formatPrice(p.amount)}</span>
+                )}
+                <span className="text-[13px] text-muted-foreground"> / month</span>
+              </p>
+              <ul className="mt-5 space-y-2.5">
+                {(p.features || []).map((f: string) => (
+                  <li key={f} className="flex items-start gap-2 text-[13px]">
+                    <Check className="mt-0.5 size-4 shrink-0" strokeWidth={2} />
+                    {f}
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-auto pt-6">
+                <Button
+                  className="w-full"
+                  variant={activeId === p.id ? "outline" : "primary"}
+                  disabled={activeId === p.id}
+                  loading={submitting && (free || choosing?.id === p.id)}
+                  onClick={() => start(p)}
+                >
+                  {activeId === p.id ? "Your current plan" : activeId ? `Switch to ${p.name.replace(" Plan", "")}` : free ? `Activate ${p.name.replace(" Plan", "")}` : `Choose ${p.name.replace(" Plan", "")}`}
+                </Button>
+              </div>
+            </section>
+          )
+        )}
       </div>
-    </div>
+
+      {history.length > 0 && (
+        <Panel className="mt-3" title="History" bodyClassName="!px-0 !pb-1">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[520px] text-[13px]">
+              <thead>
+                <tr className="text-left">
+                  {["Plan", "Started", "Ends", "Payment", "Status"].map((h) => (
+                    <th key={h} className="af-label px-5 pb-2 font-medium">
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {history.map((h) => (
+                  <tr key={h.id} className="border-t border-border">
+                    <td className="px-5 py-2.5 font-medium">{h.plan_name}</td>
+                    <td className="px-5 py-2.5 text-muted-foreground">{fmtDate(h.start_date || h.created_at, { day: "numeric", month: "short", year: "numeric" })}</td>
+                    <td className="px-5 py-2.5 text-muted-foreground">{fmtDate(h.end_date, { day: "numeric", month: "short", year: "numeric" })}</td>
+                    <td className="px-5 py-2.5 capitalize text-muted-foreground">{h.payment_method === "free" ? "Free" : h.payment_method || "—"}</td>
+                    <td className="px-5 py-2.5">
+                      <span className="text-[12px]">{h.is_active ? "Active" : h.status === "replaced" ? "Switched" : h.status === "pending" ? "Awaiting payment" : "Ended"}</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+      )}
+
+      {/* Paid checkout */}
+      <Modal
+        size="sm"
+        open={!!choosing}
+        onClose={() => !submitting && setChoosing(null)}
+        title={choosing ? `Subscribe to ${choosing.name}` : ""}
+        description={choosing ? `${formatPrice(choosing.amount)} per month` : ""}
+        footer={
+          <>
+            <Button onClick={() => setChoosing(null)} disabled={submitting}>
+              Cancel
+            </Button>
+            <Button variant="primary" loading={submitting} onClick={() => choosing && subscribe(choosing)}>
+              {method === "card" ? "Continue to card payment" : "Send payment request"}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <Tabs<Method>
+            label="Payment method"
+            value={method}
+            onChange={setMethod}
+            options={[
+              { value: "mobile", label: "Mobile money" },
+              { value: "card", label: "Card" },
+            ]}
+          />
+          {method === "mobile" ? (
+            <Field label="Mobile money number" hint="You'll get a prompt on this phone to approve the payment.">
+              <div className="relative">
+                <Smartphone className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                <input className={`${fieldCls} pl-9`} type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="0788 123 456" />
+              </div>
+            </Field>
+          ) : (
+            <p className="flex items-start gap-2 text-[13px] text-muted-foreground">
+              <CreditCard className="mt-0.5 size-4 shrink-0" /> You'll be taken to a secure card page and brought back here when it's done.
+            </p>
+          )}
+        </div>
+      </Modal>
+    </Page>
   );
 };
 

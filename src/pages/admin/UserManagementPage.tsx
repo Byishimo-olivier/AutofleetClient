@@ -697,7 +697,7 @@ const UserManagementPage: React.FC = () => {
             </button>
             <button
               onClick={() => setShowCreateModal(true)}
-              className="flex items-center gap-2 bg-[#1746a2] hover:bg-[#12367a] text-white px-5 py-2 rounded-lg font-semibold shadow"
+              className="flex items-center gap-2 bg-foreground hover:bg-foreground/85 text-background px-5 py-2 rounded-lg font-semibold shadow"
             >
               <UserPlus className="w-5 h-5" /> Add New User
             </button>

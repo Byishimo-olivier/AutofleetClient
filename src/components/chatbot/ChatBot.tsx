@@ -273,7 +273,7 @@ const ChatBot: React.FC<ChatBotProps> = ({
 
   if (!isOpen) {
     return (
-      <div className={`fixed ${positionClasses[position]} z-50`}>
+      <div className={`fixed ${positionClasses[position]} z-50 print:hidden`}>
         <button
           onClick={() => setIsOpen(true)}
           className={`${themeClasses[theme]} text-white p-4 rounded-full shadow-lg transition-all duration-300 hover:scale-110 flex items-center justify-center group`}
@@ -291,7 +291,7 @@ const ChatBot: React.FC<ChatBotProps> = ({
   }
 
   return (
-    <div className={`fixed ${positionClasses[position]} z-50`}>
+    <div className={`fixed ${positionClasses[position]} z-50 print:hidden`}>
       <div className={`${settings?.darkMode ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'} rounded-lg shadow-2xl border transition-all duration-300 ${isMinimized ? 'w-80 h-16' : 'w-96 h-[600px]'
         }`}>
         {/* Header */}

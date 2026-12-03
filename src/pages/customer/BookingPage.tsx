@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
+import { loadTrip } from "@/services/vehicleService";
 import {
   ArrowLeft,
   Star,
@@ -75,9 +76,11 @@ export default function VehicleDetails() {
 
   // Booking form state
   const todayStr = new Date().toISOString().split('T')[0];
-  const [pickupLocation, setPickupLocation] = useState("");
-  const [pickupDate, setPickupDate] = useState(todayStr); // Default to today
-  const [returnDate, setReturnDate] = useState(todayStr); // Default to today
+  // Trip chosen on the vehicle details page (state, or sessionStorage after a login redirect)
+  const trip = location.state?.trip ?? loadTrip(vehicleId);
+  const [pickupLocation, setPickupLocation] = useState(trip?.pickupLocation || "");
+  const [pickupDate, setPickupDate] = useState(trip?.pickupDate || todayStr); // Default to today
+  const [returnDate, setReturnDate] = useState(trip?.returnDate || todayStr); // Default to today
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("mobile");
   const [cardNumber, setCardNumber] = useState("");
   const [expiryDate, setExpiryDate] = useState("");
@@ -479,9 +482,26 @@ export default function VehicleDetails() {
       return;
     }
 
+    // 1) Record the request so the owner can confirm it from their dashboard
+    let bookingRef = "";
+    try {
+      const res: any = await apiClient.post('/bookings', {
+        vehicle_id: vehicleId || vehicle?.id,
+        pickup_location: pickupLocation,
+        pickup_date: isForSale ? undefined : pickupDate,
+        return_date: isForSale ? undefined : returnDate,
+      });
+      if (!res?.success) throw new Error(res?.message || "Booking request failed");
+      bookingRef = String(res.data?.booking?.id || "").slice(-6).toUpperCase();
+    } catch (err: any) {
+      setErrorMessage(err?.message || "We couldn't send your booking request. Please try again.");
+      return;
+    }
+
+    // 2) Optionally open WhatsApp so the customer can message the owner directly
     const ownerPhone = vehicle.owner_phone || vehicle.ownerPhone;
     if (!ownerPhone) {
-      setErrorMessage("The owner has not provided a WhatsApp number yet.");
+      setSuccessMessage(`Request sent${bookingRef ? ` (ref ${bookingRef})` : ""}. The owner will confirm it — track it in My bookings.`);
       return;
     }
 
@@ -496,11 +516,12 @@ export default function VehicleDetails() {
       `Pickup location: ${pickupLocation}`,
       !isForSale ? `Pickup date: ${pickupDate}` : '',
       !isForSale ? `Return date: ${returnDate}` : '',
-      `Please let me know if it is available.`
+      bookingRef ? `Booking reference: ${bookingRef}` : '',
+      `I've sent the request on AutoFleet Hub — please confirm it there.`
     ].filter(Boolean).join('\n');
 
     window.open(`https://wa.me/${whatsappPhone}?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
-    setSuccessMessage("WhatsApp opened. Send the message to contact the owner.");
+    setSuccessMessage(`Request sent${bookingRef ? ` (ref ${bookingRef})` : ""}. WhatsApp opened so you can message the owner — track it in My bookings.`);
   };
 
   if (loading) {

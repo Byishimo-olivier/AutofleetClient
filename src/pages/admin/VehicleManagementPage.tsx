@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { FEATURES } from "@/config/features";
 import {
   Car,
   Search,
@@ -702,9 +703,11 @@ const VehicleManagementPage: React.FC = () => {
                   <th className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${settings.darkMode ? 'text-gray-300' : 'text-gray-500'}`}>
                     Status
                   </th>
-                  <th className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${settings.darkMode ? 'text-gray-300' : 'text-gray-500'}`}>
-                    Subscription
-                  </th>
+                  {FEATURES.subscriptions && (
+                    <th className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${settings.darkMode ? 'text-gray-300' : 'text-gray-500'}`}>
+                      Subscription
+                    </th>
+                  )}
                   <th className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${settings.darkMode ? 'text-gray-300' : 'text-gray-500'}`}>
                     Actions
                   </th>
@@ -801,17 +804,19 @@ const VehicleManagementPage: React.FC = () => {
                           {vehicle.owner_phone}
                         </div>
                       </td>
-                      <td className="px-6 py-4">
-                        {vehicle.owner_has_active_subscription ? (
-                          <span className="flex items-center gap-1 bg-green-100 text-green-700 px-2 py-1 rounded-full text-xs font-bold w-fit">
-                            <CheckCircle className="w-3 h-3" /> Visible
-                          </span>
-                        ) : (
-                          <span className="flex items-center gap-1 bg-red-100 text-red-700 px-2 py-1 rounded-full text-xs font-bold w-fit">
-                            <XCircle className="w-3 h-3" /> Hidden
-                          </span>
-                        )}
-                      </td>
+                      {FEATURES.subscriptions && (
+                        <td className="px-6 py-4">
+                          {vehicle.owner_has_active_subscription ? (
+                            <span className="flex items-center gap-1 bg-green-100 text-green-700 px-2 py-1 rounded-full text-xs font-bold w-fit">
+                              <CheckCircle className="w-3 h-3" /> Visible
+                            </span>
+                          ) : (
+                            <span className="flex items-center gap-1 bg-red-100 text-red-700 px-2 py-1 rounded-full text-xs font-bold w-fit">
+                              <XCircle className="w-3 h-3" /> Hidden
+                            </span>
+                          )}
+                        </td>
+                      )}
                       <td className="px-6 py-4 whitespace-nowrap">
                         <div className={`text-sm font-medium ${settings.darkMode ? 'text-white' : 'text-gray-900'}`}>
                           {vehicle.listing_type === 'sale'

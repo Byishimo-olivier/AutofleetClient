@@ -87,7 +87,7 @@ interface Owner {
   email: string;
 }
 
-const chartColors = ['#2563eb', '#22c55e', '#eab308', '#ef4444', '#8b5cf6', '#f97316'];
+const chartColors = ['var(--chart-1)', '#6f6f6f', '#a3a3a3', 'var(--chart-4)', 'var(--chart-5)', '#d4d4d4'];
 
 const ReportsAnalyticsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -1047,7 +1047,7 @@ const ReportsAnalyticsPage: React.FC = () => {
                     <XAxis dataKey="day" />
                     <YAxis />
                     <Tooltip />
-                    <Line type="monotone" dataKey="rentals" stroke="#2563eb" strokeWidth={3} dot={{ r: 4 }} />
+                    <Line type="monotone" dataKey="rentals" stroke="var(--chart-1)" strokeWidth={3} dot={{ r: 4 }} />
                   </LineChart>
                 </ResponsiveContainer>
               ) : (
@@ -1133,7 +1133,7 @@ const ReportsAnalyticsPage: React.FC = () => {
                     <XAxis dataKey="category" />
                     <YAxis />
                     <Tooltip formatter={(value: any) => [safeFormatPrice(value), 'Revenue']} />
-                    <Bar dataKey="revenue" fill="#2563eb" />
+                    <Bar dataKey="revenue" fill="var(--chart-1)" />
                   </BarChart>
                 </ResponsiveContainer>
               ) : (

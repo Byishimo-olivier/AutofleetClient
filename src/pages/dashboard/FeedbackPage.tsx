@@ -1,330 +1,293 @@
-import React, { useState, useEffect } from "react";
-import { useNavigate, useLocation } from "react-router-dom";
-import {
-  BarChart2,
-  Car,
-  ClipboardList,
-  MessageCircle,
-  Users,
-  User,
-  LogOut,
-  Star,
-  CheckCircle,
-  Calendar,
-  FileText,
-} from "lucide-react";
-import { apiClient } from "@/services/apiClient";
-import { useSettings } from "@/contexts/SettingContxt";
+import React, { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
+import { ChevronLeft, ChevronRight, CornerDownRight, MessageSquare, Search, Star } from "lucide-react";
+import { resolveImage } from "@/services/vehicleService";
+import { errorText, ownerApi } from "@/services/ownerService";
+import { Button, Empty, ErrorNote, fmtDate, initials, Page, PageHeader, Panel, Skeleton, StatusBadge, Tabs, Thumb } from "@/components/dashboard/kit";
+
+type ReplyTab = "all" | "false" | "true";
+const PAGE_SIZE = 10;
+
+const Stars: React.FC<{ value: number; size?: string }> = ({ value, size = "size-3.5" }) => (
+  <span className="inline-flex items-center gap-0.5" aria-label={`${value} out of 5 stars`}>
+    {[1, 2, 3, 4, 5].map((i) => (
+      <Star key={i} className={`${size} ${i <= Math.round(value) ? "fill-star text-star" : "text-neutral-300 dark:text-neutral-600"}`} strokeWidth={1.5} />
+    ))}
+  </span>
+);
 
 const FeedbackPage: React.FC = () => {
-  const navigate = useNavigate();
-  const location = useLocation();
-  const { settings, formatPrice, t } = useSettings();
-  const [showReplyModal, setShowReplyModal] = useState(false);
-  const [reply, setReply] = useState("");
-  const [feedbackList, setFeedbackList] = useState<any[]>([]);
-  const [stats, setStats] = useState<any>({
-    totalFeedback: 0,
-    resolvedIssues: 0,
-    pendingIssues: 0,
-    avgRating: 0,
-  });
+  const [stats, setStats] = useState<any>(null);
+  const [items, setItems] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [page, setPage] = useState(1);
+  const [replied, setReplied] = useState<ReplyTab>("all");
+  const [rating, setRating] = useState<number | "">("");
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [replyOpen, setReplyOpen] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
 
-  // Fetch feedback stats and list
   useEffect(() => {
-    const fetchData = async () => {
-      setLoading(true);
-      // Stats
-      const statsRes = await apiClient.get<any>("/feedback/stats/overview");
-      // Feedback list (first page, latest)
-      const feedbackRes = await apiClient.get<any>(
-        "/feedback?limit=5&sortBy=created_at&sortOrder=DESC"
-      );
-      if (statsRes.success && statsRes.data) {
-        setStats({
-          totalFeedback: statsRes.data.totalFeedback,
-          resolvedIssues:
-            feedbackRes.success && feedbackRes.data.feedback
-              ? feedbackRes.data.feedback.filter(
-                  (f: any) => f.status === "resolved"
-                ).length
-              : 0,
-          pendingIssues:
-            feedbackRes.success && feedbackRes.data.feedback
-              ? feedbackRes.data.feedback.filter(
-                  (f: any) => f.status !== "resolved"
-                ).length
-              : 0,
-          avgRating: statsRes.data.averageRating || 0,
-        });
-      }
-      if (feedbackRes.success && feedbackRes.data) {
-        setFeedbackList(feedbackRes.data.feedback);
-      }
-      setLoading(false);
-    };
-    fetchData();
-  }, []);
+    const t = window.setTimeout(() => setSearch(searchInput.trim()), 300);
+    return () => window.clearTimeout(t);
+  }, [searchInput]);
+  useEffect(() => setPage(1), [replied, rating, search]);
 
-  // Example: show first feedback in card
-  const feedback = feedbackList[0] || {
-    name: "N/A",
-    email: "",
-    vehicle: "",
-    rentalId: "",
-    rating: 0,
-    comment: "No feedback available.",
-    date: "",
-    branch: "",
-    status: "",
+  const load = useCallback(async () => {
+    setError(null);
+    try {
+      const [s, list] = await Promise.all([
+        ownerApi.feedbackStats(),
+        ownerApi.feedback({ page, limit: PAGE_SIZE, replied: replied === "all" ? undefined : replied, rating: rating || undefined, search: search || undefined }),
+      ]);
+      setStats(s);
+      setItems(list.feedback);
+      setTotal(list.pagination.total);
+      setTotalPages(list.pagination.totalPages);
+    } catch (e) {
+      setError(errorText(e, "We couldn't load reviews."));
+    } finally {
+      setLoading(false);
+    }
+  }, [page, replied, rating, search]);
+
+  useEffect(() => {
+    setLoading(true);
+    load();
+  }, [load]);
+
+  const sendReply = async (id: string) => {
+    if (!draft.trim()) return;
+    setSending(true);
+    try {
+      const updated = await ownerApi.reply(id, draft.trim());
+      setItems((cur) => cur.map((f) => (f.id === id ? { ...f, ...updated } : f)));
+      setReplyOpen(null);
+      setDraft("");
+      toast.success("Reply posted.");
+      ownerApi.feedbackStats().then(setStats).catch(() => {});
+    } catch (e) {
+      toast.error(errorText(e));
+    } finally {
+      setSending(false);
+    }
   };
 
+  const dist = stats?.ratingDistribution || {};
+  const maxBucket = Math.max(1, ...[1, 2, 3, 4, 5].map((r) => dist[r] || 0));
+
   return (
-    <div className="flex min-h-screen bg-gray-50">
-      {/* Main Content */}
-      <div className="flex-1 p-8">
-        {/* Top search bar */}
-        <div className="flex items-center justify-between mb-6">
-          <div className="flex-1 flex items-center">
-            <input
-              type="text"
-              placeholder="Search ..."
-              className="px-4 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring w-80 bg-white shadow-sm"
-            />
-          </div>
-          <div className="flex items-center gap-4">
-            <button className="bg-white p-2 rounded-full shadow">
-              <span role="img" aria-label="bell">
-                🔔
-              </span>
-            </button>
-            <button className="bg-white p-2 rounded-full shadow">
-              <span role="img" aria-label="language">
-                🌐
-              </span>
-            </button>
-            <div className="bg-white rounded-lg px-3 py-1 flex items-center gap-2 shadow">
-              EN <span className="text-gray-400">▼</span>
-            </div>
-          </div>
-        </div>
+    <Page>
+      <PageHeader title="Reviews" subtitle="What customers say about your cars — and your replies." />
 
-        {/* Stats Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-6">
-          <div className="bg-white rounded-lg shadow flex items-center px-6 py-4 gap-4">
-            <div className="bg-gray-100 rounded-full p-3">
-              <MessageCircle className="w-5 h-5 text-blue-500" />
-            </div>
-            <div>
-              <div className="text-xs text-gray-500">Total Feedback</div>
-              <div className="text-xl font-bold">{stats.totalFeedback}</div>
-            </div>
-          </div>
-          <div className="bg-white rounded-lg shadow flex items-center px-6 py-4 gap-4">
-            <div className="bg-gray-100 rounded-full p-3">
-              <CheckCircle className="w-5 h-5 text-green-500" />
-            </div>
-            <div>
-              <div className="text-xs text-gray-500">Resolved Issues</div>
-              <div className="text-xl font-bold">{stats.resolvedIssues}</div>
-            </div>
-          </div>
-          <div className="bg-white rounded-lg shadow flex items-center px-6 py-4 gap-4">
-            <div className="bg-gray-100 rounded-full p-3">
-              <FileText className="w-5 h-5 text-yellow-500" />
-            </div>
-            <div>
-              <div className="text-xs text-gray-500">Pending Issues</div>
-              <div className="text-xl font-bold">{stats.pendingIssues}</div>
-            </div>
-          </div>
-          <div className="bg-white rounded-lg shadow flex items-center px-6 py-4 gap-4">
-            <div className="bg-gray-100 rounded-full p-3">
-              <Star className="w-5 h-5 text-blue-500" />
-            </div>
-            <div>
-              <div className="text-xs text-gray-500">Avg Rating</div>
-              <div className="text-xl font-bold">{stats.avgRating}</div>
-            </div>
-          </div>
+      {error && (
+        <div className="mb-3">
+          <ErrorNote message={error} onRetry={() => { setLoading(true); load(); }} />
         </div>
+      )}
 
-        {/* Feedback Card */}
-        <div className="bg-white rounded-xl shadow-lg p-6 border-2 border-blue-200 mb-8">
-          <div className="font-semibold text-sm mb-3">Recent Feedback</div>
-          <div className="flex items-start gap-4">
-            {/* Avatar */}
-            <div className="w-12 h-12 rounded-full bg-blue-100 flex items-center justify-center text-blue-700 font-bold text-lg">
-              {feedback.customer_first_name
-                ? (feedback.customer_first_name[0] +
-                    (feedback.customer_last_name
-                      ? feedback.customer_last_name[0]
-                      : "")).toUpperCase()
-                : "?"}
-            </div>
-            {/* Feedback Content */}
-            <div className="flex-1">
-              <div className="flex items-center gap-2">
-                <span className="font-semibold">
-                  {feedback.customer_first_name
-                    ? feedback.customer_first_name +
-                      " " +
-                      (feedback.customer_last_name || "")
-                    : feedback.name}
-                </span>
-                <span className="text-xs text-gray-500">
-                  {feedback.make && feedback.model
-                    ? `${feedback.make} ${feedback.model}`
-                    : feedback.vehicle}{" "}
-                  {feedback.license_plate
-                    ? `• ${feedback.license_plate}`
-                    : ""}
-                </span>
-                <span className="flex items-center ml-2">
-                  {[...Array(feedback.rating || 0)].map((_, i) => (
-                    <Star key={i} className="w-4 h-4 text-yellow-400 fill-yellow-400" />
+      <div className="grid gap-3 lg:grid-cols-[320px_minmax(0,1fr)]">
+        {/* Summary */}
+        <div className="space-y-3 lg:sticky lg:top-[72px] lg:self-start">
+          <Panel>
+            {!stats ? (
+              <Skeleton className="h-44" />
+            ) : (
+              <>
+                <div className="flex items-end gap-3">
+                  <span className="text-[40px] font-semibold leading-none tracking-[-0.03em] tabular-nums">{stats.averageRating ? stats.averageRating.toFixed(1) : "—"}</span>
+                  <div className="pb-1">
+                    <Stars value={stats.averageRating || 0} size="size-4" />
+                    <p className="mt-1 text-[12px] text-muted-foreground">
+                      {stats.totalFeedback} review{stats.totalFeedback === 1 ? "" : "s"}
+                    </p>
+                  </div>
+                </div>
+                <ul className="mt-5 space-y-1.5" aria-label="Rating breakdown">
+                  {[5, 4, 3, 2, 1].map((r) => (
+                    <li key={r}>
+                      <button
+                        type="button"
+                        onClick={() => setRating(rating === r ? "" : r)}
+                        aria-pressed={rating === r}
+                        className={`flex w-full items-center gap-2.5 rounded-[6px] px-1.5 py-1 text-[12px] transition ${rating === r ? "bg-muted" : "hover:bg-muted/60"}`}
+                      >
+                        <span className="flex w-6 items-center gap-0.5 tabular-nums">
+                          {r}
+                          <Star className="size-3 fill-star text-star" />
+                        </span>
+                        <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
+                          <span className="block h-full rounded-full bg-foreground" style={{ width: `${((dist[r] || 0) / maxBucket) * 100}%` }} />
+                        </span>
+                        <span className="w-6 text-right tabular-nums text-muted-foreground">{dist[r] || 0}</span>
+                      </button>
+                    </li>
                   ))}
-                </span>
-              </div>
-              <div className="mt-2 text-gray-700 text-sm italic">
-                "{feedback.comment}"
-              </div>
-              <div className="flex items-center gap-4 mt-3">
-                <span className="text-xs text-gray-400">
-                  {feedback.created_at
-                    ? new Date(feedback.created_at).toLocaleDateString()
-                    : feedback.date}
-                </span>
-                {feedback.branch && (
-                  <span className="text-xs text-gray-400">
-                    • {feedback.branch}
-                  </span>
-                )}
-              </div>
-            </div>
-            {/* Actions */}
-            <div className="flex flex-col items-end gap-2">
-              <button
-                className="bg-blue-100 text-blue-700 px-4 py-1 rounded font-semibold text-xs hover:bg-blue-200"
-                onClick={() => setShowReplyModal(true)}
-                disabled={!feedback.id}
-              >
-                Reply
-              </button>
-              <span
-                className={`px-3 py-1 rounded text-xs font-semibold ${
-                  feedback.status === "Resolved"
-                    ? "bg-green-100 text-green-700"
-                    : "bg-yellow-100 text-yellow-700"
-                }`}
-              >
-                {feedback.status || "Pending"}
-              </span>
-            </div>
+                </ul>
+              </>
+            )}
+          </Panel>
+          <div className="grid grid-cols-2 gap-3">
+            <Panel bodyClassName="!p-4">
+              <p className="af-label">Service</p>
+              <p className="mt-1.5 text-[18px] font-semibold tabular-nums">{stats?.averageServiceRating ? stats.averageServiceRating.toFixed(1) : "—"}</p>
+            </Panel>
+            <Panel bodyClassName="!p-4">
+              <p className="af-label">Car condition</p>
+              <p className="mt-1.5 text-[18px] font-semibold tabular-nums">{stats?.averageConditionRating ? stats.averageConditionRating.toFixed(1) : "—"}</p>
+            </Panel>
           </div>
         </div>
 
-        {/* Reply Modal */}
-        {showReplyModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-white/40 backdrop-blur-sm p-4">
-            <div className="bg-white rounded-2xl shadow-xl w-full max-w-md mx-auto relative p-0">
-              {/* Modal Header */}
-              <div className="flex items-center justify-between px-6 pt-6 pb-2">
-                <h3 className="font-semibold text-base">Reply to Customer</h3>
-                <button
-                  className="text-gray-400 hover:text-gray-700"
-                  onClick={() => setShowReplyModal(false)}
-                >
-                  <svg width="20" height="20" fill="none" viewBox="0 0 24 24">
-                    <path
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M18 6L6 18M6 6l12 12"
-                    />
-                  </svg>
-                </button>
-              </div>
-              <form
-                className="px-6 pb-6 pt-2"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  // handle reply submit here (e.g., POST /feedback/:id/reply)
-                  setShowReplyModal(false);
-                  setReply("");
-                }}
-              >
-                <div className="mb-4">
-                  <div className="font-semibold text-sm mb-2">
-                    Replying to:{" "}
-                    {(feedback.customer_first_name ||
-                      feedback.name ||
-                      "").toUpperCase()}
-                  </div>
-                  <div className="text-xs text-gray-600 mb-2">
-                    Email: {feedback.customer_email || feedback.email}
-                  </div>
-                  <label className="block text-sm font-semibold mb-1">
-                    Your Response
-                  </label>
-                  <textarea
-                    className="w-full border rounded px-3 py-2 text-sm"
-                    placeholder="Type your response here ..."
-                    rows={4}
-                    value={reply}
-                    onChange={(e) => setReply(e.target.value)}
-                  />
-                </div>
-                <div className="flex justify-end gap-2 mt-6">
-                  <button
-                    type="button"
-                    className="px-6 py-2 rounded border border-gray-300 text-gray-700 bg-gray-100 hover:bg-gray-200"
-                    onClick={() => setShowReplyModal(false)}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-6 py-2 rounded bg-[#2c3e7d] text-white font-semibold shadow hover:bg-[#1e295c]"
-                  >
-                    Send Reply
-                  </button>
-                </div>
-              </form>
+        {/* List */}
+        <div className="min-w-0">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+            <Tabs<ReplyTab>
+              label="Filter by reply status"
+              value={replied}
+              onChange={setReplied}
+              options={[
+                { value: "all", label: "All", count: stats?.totalFeedback },
+                { value: "false", label: "Awaiting reply", count: stats?.awaitingReply },
+                { value: "true", label: "Replied", count: stats?.repliedFeedback },
+              ]}
+            />
+            <div className="relative w-full sm:w-56">
+              <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="search"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder="Search reviews"
+                aria-label="Search reviews"
+                className="h-9 w-full rounded-[6px] border border-transparent bg-card pl-8 pr-3 text-[13px] outline-none placeholder:text-muted-foreground focus:border-foreground/40"
+              />
             </div>
           </div>
-        )}
+
+          {rating !== "" && (
+            <p className="mb-3 text-[12.5px] text-muted-foreground">
+              Showing {rating}-star reviews ·{" "}
+              <button type="button" className="underline hover:text-foreground" onClick={() => setRating("")}>
+                show all ratings
+              </button>
+            </p>
+          )}
+
+          {loading ? (
+            <div className="space-y-3">
+              {[0, 1, 2].map((i) => (
+                <Skeleton key={i} className="h-36 rounded-[8px]" />
+              ))}
+            </div>
+          ) : items.length === 0 ? (
+            <section className="rounded-[8px] bg-card">
+              <Empty
+                icon={MessageSquare}
+                title={stats?.totalFeedback ? "No reviews match these filters" : "No reviews yet"}
+                body={stats?.totalFeedback ? "Try a different filter." : "Customers can review a car after their booking. Reviews will appear here for you to answer."}
+              />
+            </section>
+          ) : (
+            <ul className="space-y-3">
+              {items.map((f) => {
+                const name = [f.customer_first_name, f.customer_last_name].filter(Boolean).join(" ") || "Customer";
+                return (
+                  <li key={f.id} className="rounded-[8px] bg-card p-5">
+                    <div className="flex items-start gap-3">
+                      <span className="grid size-10 shrink-0 place-items-center rounded-full bg-muted text-[13px] font-semibold">{initials(f.customer_first_name, f.customer_last_name)}</span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-[13.5px] font-medium">{name}</p>
+                            <p className="text-[12px] text-muted-foreground">{fmtDate(f.created_at, { day: "numeric", month: "short", year: "numeric" })}</p>
+                          </div>
+                          <StatusBadge status={f.reply ? "resolved" : "awaiting"} />
+                        </div>
+                        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
+                          <Stars value={f.rating} />
+                          {f.service_rating ? <span className="text-[12px] text-muted-foreground">Service {f.service_rating}/5</span> : null}
+                          {f.vehicle_condition_rating ? <span className="text-[12px] text-muted-foreground">Condition {f.vehicle_condition_rating}/5</span> : null}
+                        </div>
+                        {f.comment ? (
+                          <p className="mt-2.5 whitespace-pre-line text-[13.5px] leading-relaxed text-foreground/90">{f.comment}</p>
+                        ) : (
+                          <p className="mt-2.5 text-[13px] italic text-muted-foreground">No written comment.</p>
+                        )}
+                        <div className="mt-3 flex items-center gap-2 rounded-[6px] bg-muted/60 p-2">
+                          <Thumb src={f.image ? resolveImage(f.image) : null} alt="" className="h-8 w-11" />
+                          <p className="truncate text-[12px] text-muted-foreground">
+                            <span className="font-medium text-foreground">
+                              {f.make} {f.model}
+                            </span>{" "}
+                            {f.year} · {f.license_plate}
+                          </p>
+                        </div>
+
+                        {f.reply ? (
+                          <div className="mt-3 flex gap-2 border-l-2 border-foreground/20 pl-3">
+                            <CornerDownRight className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                            <div>
+                              <p className="text-[12px] font-medium">
+                                Your reply <span className="font-normal text-muted-foreground">· {fmtDate(f.replied_at)}</span>
+                              </p>
+                              <p className="mt-0.5 whitespace-pre-line text-[13px] text-foreground/85">{f.reply}</p>
+                            </div>
+                          </div>
+                        ) : replyOpen === f.id ? (
+                          <div className="mt-3">
+                            <textarea
+                              autoFocus
+                              value={draft}
+                              onChange={(e) => setDraft(e.target.value)}
+                              rows={3}
+                              maxLength={2000}
+                              placeholder={`Reply to ${f.customer_first_name || "the customer"}…`}
+                              aria-label="Your reply"
+                              className="w-full resize-y rounded-[6px] border border-input bg-background px-3 py-2 text-[13px] outline-none focus:border-foreground/60"
+                            />
+                            <div className="mt-2 flex justify-end gap-2">
+                              <Button size="sm" onClick={() => { setReplyOpen(null); setDraft(""); }}>
+                                Cancel
+                              </Button>
+                              <Button size="sm" variant="primary" loading={sending} disabled={!draft.trim()} onClick={() => sendReply(f.id)}>
+                                Post reply
+                              </Button>
+                            </div>
+                          </div>
+                        ) : (
+                          <Button size="sm" className="mt-3" icon={CornerDownRight} onClick={() => { setReplyOpen(f.id); setDraft(""); }}>
+                            Reply
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {!loading && totalPages > 1 && (
+            <nav className="mt-4 flex items-center justify-between text-[12.5px] text-muted-foreground" aria-label="Pagination">
+              <span>
+                {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, total)} of {total}
+              </span>
+              <div className="flex gap-1.5">
+                <Button size="sm" icon={ChevronLeft} disabled={page === 1} onClick={() => setPage((p) => p - 1)} aria-label="Previous page" />
+                <Button size="sm" icon={ChevronRight} disabled={page === totalPages} onClick={() => setPage((p) => p + 1)} aria-label="Next page" />
+              </div>
+            </nav>
+          )}
+        </div>
       </div>
-    </div>
+    </Page>
   );
 };
-
-// Sidebar nav item with navigation
-function SidebarNavItem({
-  icon,
-  label,
-  to,
-  active = false,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  to: string;
-  active?: boolean;
-}) {
-  const navigate = useNavigate();
-  return (
-    <div
-      className={`flex items-center px-4 py-2.5 rounded-lg cursor-pointer transition text-sm ${
-        active ? "bg-[#3d4f8f]" : "hover:bg-[#3d4f8f]/50"
-      }`}
-      onClick={() => navigate(to)}
-    >
-      {icon}
-      <span className="ml-3">{label}</span>
-    </div>
-  );
-}
 
 export default FeedbackPage;

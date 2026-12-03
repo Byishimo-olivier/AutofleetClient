@@ -48,7 +48,7 @@ const TrackingMap: React.FC<TrackingMapProps> = ({ points, height = 280, highlig
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
         />
         {polyline.length > 1 && (
-          <Polyline positions={polyline} pathOptions={{ color: '#2563eb', weight: 4 }} />
+          <Polyline positions={polyline} pathOptions={{ color: '#161616', weight: 4 }} />
         )}
         {validPoints.map((p, idx) => (
           <Marker key={`${p.latitude}-${p.longitude}-${idx}`} position={[p.latitude, p.longitude]}>

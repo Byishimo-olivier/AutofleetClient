@@ -120,7 +120,7 @@ export default function CustomerDashboard() {
 
         <div className={settings.darkMode ? 'bg-gray-900 text-white' : 'bg-white text-gray-900'}>
             {/* Hero Section with Search */}
-            <section className="bg-gradient-to-br from-[#2c4a9d] to-[#1e3a7d] text-white py-16 px-4">
+            <section className="bg-gradient-to-br from-neutral-900 to-neutral-800 text-white py-16 px-4">
                 <div className="max-w-6xl mx-auto">
                     <div className="text-center mb-8">
                         <h1 className="text-4xl font-bold mb-3">Find Your Perfect Ride</h1>
@@ -197,7 +197,7 @@ export default function CustomerDashboard() {
                                 </select>
                                 <button
                                     type="submit"
-                                    className="bg-[#2c4a9d] hover:bg-[#1e3a7d] text-white font-semibold px-6 py-3 rounded-lg shadow-lg transition flex items-center justify-center gap-2 mt-3"
+                                    className="bg-neutral-900 hover:bg-neutral-800 text-white font-semibold px-6 py-3 rounded-lg shadow-lg transition flex items-center justify-center gap-2 mt-3"
                                 >
                                     <Search className="w-5 h-5" />
                                     Find Vehicle
@@ -307,7 +307,7 @@ export default function CustomerDashboard() {
                                         <button
                                             className={`w-full font-semibold py-3 rounded-lg transition shadow-md ${vehicle.status === "Rented" || vehicle.status === "Sold"
                                                 ? "bg-gray-400 cursor-not-allowed text-white"
-                                                : "bg-[#2c4a9d] hover:bg-[#1e3a7d] text-white"
+                                                : "bg-neutral-900 hover:bg-neutral-800 text-white"
                                                 }`}
                                             onClick={() => {
                                                 if (vehicle.status !== "Rented" && vehicle.status !== "Sold") {
@@ -341,7 +341,7 @@ export default function CustomerDashboard() {
                                 key={i + 1}
                                 onClick={() => setCurrentPage(i + 1)}
                                 className={`w-10 h-10 rounded-lg font-semibold transition ${currentPage === i + 1
-                                    ? "bg-[#2c4a9d] text-white"
+                                    ? "bg-neutral-900 text-white"
                                     : "bg-white border border-gray-300 text-gray-700 hover:bg-gray-50"
                                     }`}
                             >

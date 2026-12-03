@@ -28,16 +28,12 @@ export const aiService = {
      * Generate a vehicle description using AI
      */
     async generateDescription(details: VehicleDetails): Promise<string> {
-        try {
-            const response = await apiClient.post('/ai/generate-description', details);
-            if (response.success) {
-                return (response.data as { description: string }).description;
-            }
-            return '';
-        } catch (error) {
-            console.error('AI Description Error:', error);
-            return '';
+        // Throws with the server's message (e.g. "...free limit... back at 09:59") so the UI can show it.
+        const response = await apiClient.post('/ai/generate-description', details);
+        if (response.success) {
+            return (response.data as { description: string }).description;
         }
+        throw new Error(response.message || 'The writing assistant is unavailable right now.');
     }
 };
 

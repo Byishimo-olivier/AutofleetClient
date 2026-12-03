@@ -85,7 +85,7 @@ const SystemSettingsPage: React.FC = () => {
               <div className="font-semibold text-lg flex items-center gap-2">
                 <FileText className="w-5 h-5" /> Payment Options
               </div>
-              <button className="flex items-center gap-2 bg-[#f59e0b] hover:bg-[#d97706] text-white px-5 py-2 rounded font-semibold shadow">
+              <button className="flex items-center gap-2 bg-foreground hover:bg-foreground/85 text-background px-5 py-2 rounded font-semibold shadow">
                 <PlusCircle className="w-5 h-5" /> Add Payment Method
               </button>
             </div>
@@ -135,7 +135,7 @@ const SystemSettingsPage: React.FC = () => {
               <div className="font-semibold text-lg flex items-center gap-2">
                 <Bell className="w-5 h-5" /> Notification Templates
               </div>
-              <button className="flex items-center gap-2 bg-[#f59e0b] hover:bg-[#d97706] text-white px-5 py-2 rounded font-semibold shadow">
+              <button className="flex items-center gap-2 bg-foreground hover:bg-foreground/85 text-background px-5 py-2 rounded font-semibold shadow">
                 <PlusCircle className="w-5 h-5" /> Create New Template
               </button>
             </div>
@@ -199,7 +199,7 @@ const SystemSettingsPage: React.FC = () => {
                   <button
                     type="button"
                     className={`ml-2 w-12 h-6 flex items-center rounded-full transition-colors duration-200 focus:outline-none ${
-                      dynamicPricing ? "bg-[#2c3e7d]" : "bg-gray-300"
+                      dynamicPricing ? "bg-foreground" : "bg-gray-300"
                     }`}
                     onClick={() => setDynamicPricing(!dynamicPricing)}
                   >
@@ -228,7 +228,7 @@ const SystemSettingsPage: React.FC = () => {
                   />
                   <span className="text-gray-500">$</span>
                 </div>
-                <button className="bg-[#1746a2] hover:bg-[#12367a] text-white px-6 py-2 rounded font-semibold shadow">
+                <button className="bg-foreground hover:bg-foreground/85 text-background px-6 py-2 rounded font-semibold shadow">
                   Save Pricing Settings
                 </button>
               </div>
@@ -242,8 +242,8 @@ const SystemSettingsPage: React.FC = () => {
                       <YAxis />
                       <Tooltip />
                       <Legend />
-                      <Line type="monotone" dataKey="revenue" name="Monthly Revenue (5K)" stroke="#2563eb" strokeWidth={2} dot={{ r: 3 }} />
-                      <Line type="monotone" dataKey="retention" name="Owner Retention (%)" stroke="#f59e0b" strokeWidth={2} dot={{ r: 3 }} />
+                      <Line type="monotone" dataKey="revenue" name="Monthly Revenue (5K)" stroke="var(--chart-1)" strokeWidth={2} dot={{ r: 3 }} />
+                      <Line type="monotone" dataKey="retention" name="Owner Retention (%)" stroke="var(--chart-2)" strokeWidth={2} dot={{ r: 3 }} />
                     </LineChart>
                   </ResponsiveContainer>
                 </div>

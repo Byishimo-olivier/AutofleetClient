@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { 
-  Car, 
   Menu, 
   X, 
   User, 
@@ -16,6 +15,7 @@ import {
 } from 'lucide-react';
 import { authService } from '@/services/authService';
 import { useSettings } from '@/contexts/SettingContxt';
+import { BrandMark } from './AppShell';
 
 interface NavBarProps {
   className?: string;
@@ -133,16 +133,13 @@ const NavBar: React.FC<NavBarProps> = ({ className = '' }) => {
   };
 
   return (
-    <nav className={`bg-white shadow-lg border-b border-gray-200 sticky top-0 z-50 ${className}`}>
+    <nav className={`bg-background border-b border-border sticky top-0 z-50 ${className}`}>
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex justify-between items-center h-16">
+        <div className="flex justify-between items-center h-14">
           {/* Logo */}
           <div className="flex items-center">
-            <Link to="/home" className="flex items-center space-x-2">
-              <div className="bg-gradient-to-r from-blue-600 to-blue-700 p-2 rounded-lg">
-                <Car className="w-6 h-6 text-white" />
-              </div>
-              <span className="text-xl font-bold text-gray-900">AutoFleet Hub</span>
+            <Link to="/home" aria-label="AutoFleet Hub home">
+              <BrandMark />
             </Link>
           </div>
 

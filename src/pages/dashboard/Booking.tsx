@@ -1,874 +1,542 @@
-import React, { useEffect, useState } from "react";
-import {
-  BarChart2,
-  Car,
-  ClipboardList,
-  MessageCircle,
-  Users,
-  User,
-  LogOut,
-  Grid,
-  List,
-  MoreVertical,
-  Search,
-  Filter,
-  Calendar,
-  DollarSign,
-  Clock,
-  Bell,
-  Globe,
-  ChevronDown,
-  Eye,
-  Edit,
-  Trash2,
-  Download,
-  RefreshCw,
-  MapPin,
-} from "lucide-react";
-import { FaBan } from 'react-icons/fa';
-import { apiClient } from "@/services/apiClient";
-import { useSettings } from '@/contexts/SettingContxt';
-import TrackingMap from "@/components/TrackingMap";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { toast } from "sonner";
+import { CalendarClock, Car, Check, ChevronLeft, ChevronRight, FileSignature, Flag, Mail, MapPin, MessageCircle, Phone, Play, Search, X } from "lucide-react";
+import { contractApi, whatsappContract, type Contract, type ContractTemplate } from "@/services/contractService";
+import { useSettings } from "@/contexts/SettingContxt";
+import { authService } from "@/services/authService";
+import { resolveImage } from "@/services/vehicleService";
+import { errorText, ownerApi, type BookingRow, type BookingStatus } from "@/services/ownerService";
+import { Button, Empty, ErrorNote, fmtDate, fmtRange, initials, Modal, Page, PageHeader, Skeleton, StatusBadge, Tabs, Thumb } from "@/components/dashboard/kit";
 
-const statusColors: Record<string, string> = {
-  cancelled: "text-red-600",
-  ongoing: "text-blue-600",
-  completed: "text-green-600",
-  pending: "text-yellow-600",
-  confirmed: "text-blue-600",
-  active: "text-blue-600",
+type TabKey = "all" | BookingStatus;
+const PAGE_SIZE = 20;
+
+/** Next steps available to each role for a booking in a given status. */
+const ACTIONS: Record<string, Partial<Record<BookingStatus, { to: BookingStatus; label: string; icon: any; tone: "primary" | "danger" | "outline" }[]>>> = {
+  owner: {
+    pending: [
+      { to: "cancelled", label: "Decline", icon: X, tone: "danger" },
+      { to: "confirmed", label: "Confirm", icon: Check, tone: "primary" },
+    ],
+    confirmed: [
+      { to: "cancelled", label: "Cancel", icon: X, tone: "danger" },
+      { to: "active", label: "Start trip", icon: Play, tone: "primary" },
+    ],
+    active: [{ to: "completed", label: "Complete", icon: Flag, tone: "primary" }],
+  },
+  customer: {
+    pending: [{ to: "cancelled", label: "Cancel", icon: X, tone: "danger" }],
+    confirmed: [{ to: "cancelled", label: "Cancel", icon: X, tone: "danger" }],
+  },
+};
+ACTIONS.admin = ACTIONS.owner;
+
+const SUCCESS: Record<BookingStatus, string> = {
+  confirmed: "Booking confirmed — the customer has been notified.",
+  active: "Trip started. The car is marked as rented.",
+  completed: "Trip completed. The car is available again.",
+  cancelled: "Booking cancelled.",
+  pending: "Booking updated.",
 };
 
-const dotColors: Record<string, string> = {
-  cancelled: "bg-red-500",
-  ongoing: "bg-blue-500",
-  completed: "bg-green-500",
-  pending: "bg-yellow-500",
-  confirmed: "bg-blue-500",
-  active: "bg-blue-500",
+const waLink = (phone?: string) => {
+  const digits = String(phone || "").replace(/[^\d]/g, "");
+  if (!digits) return null;
+  return `https://wa.me/${digits.startsWith("0") ? `250${digits.slice(1)}` : digits}`;
 };
 
-const statusFilters = ["All", "Pending", "Confirmed", "Active", "Completed", "Cancelled"];
+const BookingsPage: React.FC = () => {
+  const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const { formatPrice } = useSettings();
+  const role: string = (authService.getCurrentUser() as any)?.role || "customer";
+  const actionsFor = (s: BookingStatus) => ACTIONS[role]?.[s] || [];
 
-const ITEMS_PER_PAGE = 10;
-
-interface Booking {
-  id: string;
-  vehicle?: string;
-  vehicle_id?: string;
-  make?: string;
-  model?: string;
-  plate?: string;
-  license_plate?: string;
-  customer?: string;
-  customer_first_name?: string;
-  customer_last_name?: string;
-  email?: string;
-  customer_email?: string;
-  dateFrom?: string;
-  start_date?: string;
-  dateTo?: string;
-  end_date?: string;
-  duration?: string;
-  duration_days?: number;
-  amount?: number;
-  total_amount?: number;
-  status?: string;
-  created_at?: string;
-  pickup_location?: string;
-  dropoff_location?: string;
-}
-
-interface BookingStats {
-  totalBookings: number;
-  activeBookings: number;
-  pendingBookings: number;
-  completedBookings: number;
-  totalRevenue: number;
-  ongoingBookings: number;
-}
-
-const BookingPage: React.FC = () => {
-  const { settings, formatPrice, t } = useSettings();
-  const [bookings, setBookings] = useState<Booking[]>([]);
-  const [stats, setStats] = useState<BookingStats>({
-    totalBookings: 0,
-    activeBookings: 0,
-    pendingBookings: 0,
-    completedBookings: 0,
-    totalRevenue: 0,
-    ongoingBookings: 0,
-  });
-  const [trackingBookingId, setTrackingBookingId] = useState<string | null>(null);
-  const [trackingVehicleId, setTrackingVehicleId] = useState<number | null>(null);
-  const [trackingData, setTrackingData] = useState<any>(null);
-  const [trackingHistory, setTrackingHistory] = useState<any[]>([]);
-  const [trackingAlerts, setTrackingAlerts] = useState<any[]>([]);
-  const [trackingLoading, setTrackingLoading] = useState(false);
-  const [trackingError, setTrackingError] = useState<string | null>(null);
-  const [trackingLastUpdated, setTrackingLastUpdated] = useState<string | null>(null);
+  const tab = (params.get("status") as TabKey) || "all";
+  const [page, setPage] = useState(1);
+  const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
-  const [status, setStatus] = useState("All");
-  const [currentPage, setCurrentPage] = useState(1);
+  const [rows, setRows] = useState<BookingRow[]>([]);
+  const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
-  const [loading, setLoading] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
+  const [stats, setStats] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [selected, setSelected] = useState<BookingRow | null>(null);
+  const [confirm, setConfirm] = useState<{ row: BookingRow; to: BookingStatus; label: string } | null>(null);
+  const [contract, setContract] = useState<Contract | null | undefined>(undefined); // undefined = loading
+  const [templates, setTemplates] = useState<ContractTemplate[]>([]);
+  const [templateId, setTemplateId] = useState("");
+  const [issuing, setIssuing] = useState(false);
+  const contractable = (s?: string) => s === "confirmed" || s === "active" || s === "completed";
 
-  // Confirm booking handler (same as admin)
-  const handleConfirmBooking = async (bookingId: string) => {
+  // Load the contract (and the owner's templates) when a booking is opened
+  useEffect(() => {
+    if (!selected || !contractable(selected.status)) {
+      setContract(null);
+      return;
+    }
+    let cancelled = false;
+    setContract(undefined);
+    contractApi
+      .forBooking(selected.id)
+      .then((k) => !cancelled && setContract(k))
+      .catch(() => !cancelled && setContract(null));
+    if (role !== "customer" && !templates.length) {
+      contractApi
+        .templates()
+        .then((t) => {
+          if (cancelled) return;
+          setTemplates(t);
+          setTemplateId(t.find((x) => x.is_default)?.id || t[0]?.id || "");
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected?.id, selected?.status]);
+
+  const issue = async () => {
+    if (!selected) return;
+    setIssuing(true);
     try {
-      const res = await apiClient.put(`/bookings/${bookingId}/status`, { status: 'confirmed' });
-      if (res.success) {
-        fetchBookings();
-      } else {
-        alert(res.message || 'Failed to confirm booking');
-      }
-    } catch (error) {
-      alert('Error confirming booking');
+      const k = await contractApi.create(selected.id, templateId || undefined);
+      setContract(k);
+      toast.success(`Contract ${k.number} created and emailed to the customer.`);
+    } catch (e) {
+      toast.error(errorText(e));
+    } finally {
+      setIssuing(false);
     }
   };
 
-  // Delete booking handler
-  const handleDeleteBooking = async (bookingId: string) => {
-    if (!window.confirm("Are you sure you want to delete this booking?")) return;
+  useEffect(() => {
+    const t = window.setTimeout(() => setSearch(searchInput.trim()), 300);
+    return () => window.clearTimeout(t);
+  }, [searchInput]);
+  useEffect(() => setPage(1), [tab, search]);
+
+  const load = useCallback(async () => {
+    setError(null);
     try {
-      const res = await apiClient.delete(`/bookings/${bookingId}`);
-      if (res.success) {
-        fetchBookings();
-      } else {
-        alert(res.message || "Failed to delete booking.");
-      }
-    } catch (error) {
-      alert("Error deleting booking.");
-    }
-  };
-
-  // Edit booking handler
-  const handleEditBooking = (booking: Booking) => {
-    // Example: navigate to edit page
-    // navigate(`/dashboard/bookings/edit/${booking.id}`, { state: { booking } });
-
-    // Or open a modal (implement your modal logic here)
-    alert(`Edit booking ${booking.id} (implement modal or navigation)`);
-  };
-
-  const openTracking = (bookingId: string, vehicleId?: string | number) => {
-    setTrackingBookingId(bookingId);
-    const vid = vehicleId !== undefined ? Number(vehicleId) : null;
-    setTrackingVehicleId(Number.isFinite(vid) ? vid : null);
-  };
-
-  const closeTracking = () => {
-    setTrackingBookingId(null);
-    setTrackingVehicleId(null);
-    setTrackingData(null);
-    setTrackingHistory([]);
-    setTrackingAlerts([]);
-    setTrackingError(null);
-    setTrackingLastUpdated(null);
-  };
-
-  // Fetch bookings
-  const fetchBookings = async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams({
-        page: String(currentPage),
-        limit: String(ITEMS_PER_PAGE),
-        ...(status !== "All" && { status: status.toLowerCase() }),
-        ...(dateFrom && { startDate: dateFrom }),
-        ...(dateTo && { endDate: dateTo }),
-        ...(search && { search }),
-      }).toString();
-
-      const res = await apiClient.get<{ bookings: Booking[]; pagination: any }>(`/bookings?${params}`);
-
-      if (res.success && res.data) {
-        setBookings(res.data.bookings || []);
-        setTotalPages(res.data.pagination?.totalPages || 1);
-      } else {
-        setBookings([]);
-        setTotalPages(1);
-        console.error('Failed to fetch bookings:', res.message);
-      }
-    } catch (error) {
-      console.error('Error fetching bookings:', error);
-      setBookings([]);
-      setTotalPages(1);
+      const [list, s] = await Promise.all([
+        ownerApi.bookings({ page, limit: PAGE_SIZE, status: tab === "all" ? undefined : tab, search: search || undefined }),
+        ownerApi.bookingStats(),
+      ]);
+      setRows(list.bookings);
+      setTotal(list.pagination.total);
+      setTotalPages(list.pagination.totalPages);
+      setStats(s);
+    } catch (e) {
+      setError(errorText(e, "We couldn't load bookings."));
     } finally {
       setLoading(false);
     }
-  };
-
-  // Fetch stats and active bookings count
-  const fetchStats = async () => {
-    try {
-      const [statsRes, activeRes] = await Promise.all([
-        apiClient.get<any>("/bookings/stats/overview"),
-        apiClient.get<any>("/bookings/active"),
-      ]);
-
-      let ongoingBookings = 0;
-      if (activeRes.success && Array.isArray(activeRes.data)) {
-        ongoingBookings = activeRes.data.length;
-      }
-
-      if (statsRes.success && statsRes.data) {
-        setStats({
-          totalBookings: statsRes.data.totalBookings || 0,
-          activeBookings: statsRes.data.activeBookings || statsRes.data.active || 0,
-          pendingBookings: statsRes.data.pendingBookings || statsRes.data.pending || 0,
-          completedBookings: statsRes.data.completedBookings || statsRes.data.completed || 0,
-          totalRevenue: statsRes.data.totalRevenue || 0,
-          ongoingBookings,
-        });
-      } else {
-        setStats((prev) => ({ ...prev, ongoingBookings }));
-      }
-    } catch (error) {
-      console.error('Error fetching stats:', error);
-    }
-  };
-
-  // Refresh data
-  const handleRefresh = async () => {
-    setRefreshing(true);
-    await Promise.all([fetchBookings(), fetchStats()]);
-    setRefreshing(false);
-  };
+  }, [page, tab, search]);
 
   useEffect(() => {
-    fetchBookings();
-  }, [currentPage, status, dateFrom, dateTo]);
+    setLoading(true);
+    load();
+  }, [load]);
 
-  useEffect(() => {
-    fetchStats();
-  }, []);
-
-  useEffect(() => {
-    if (!trackingBookingId) return;
-    let active = true;
-    let interval: any;
-
-    const fetchTracking = async () => {
-      setTrackingLoading(true);
-      try {
-        const [latestRes, historyRes, alertsRes] = await Promise.all([
-          apiClient.get<any>(`/tracking/booking/${trackingBookingId}/latest`),
-          apiClient.get<any>(`/tracking/booking/${trackingBookingId}/history?limit=200`),
-          apiClient.get<any>(`/tracking/booking/${trackingBookingId}/alerts?limit=20`)
-        ]);
-        if (!active) return;
-        const latest = latestRes.success ? (latestRes.data || null) : null;
-        const history = historyRes.success ? (Array.isArray(historyRes.data) ? historyRes.data : []) : [];
-        if (latest) {
-          setTrackingData(latest);
-        } else if (history[0]) {
-          setTrackingData(history[0]);
-        } else {
-          setTrackingData(null);
-        }
-
-        if (historyRes.success) {
-          setTrackingHistory(history);
-          setTrackingError(null);
-          if (latest || history[0]) {
-            setTrackingLastUpdated(new Date().toISOString());
-          } else {
-            setTrackingLastUpdated(null);
-          }
-        } else if (!latestRes.success) {
-          setTrackingError(historyRes.message || latestRes.message || "Failed to fetch tracking");
-        }
-        if (alertsRes.success) {
-          setTrackingAlerts(Array.isArray(alertsRes.data) ? alertsRes.data : []);
-        }
-      } catch (err: any) {
-        if (!active) return;
-        setTrackingError(err?.message || "Failed to fetch tracking");
-      } finally {
-        if (active) setTrackingLoading(false);
-      }
-    };
-
-    fetchTracking();
-    interval = setInterval(fetchTracking, 10000);
-    return () => {
-      active = false;
-      if (interval) clearInterval(interval);
-    };
-  }, [trackingBookingId]);
-
-  const handleSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    setCurrentPage(1);
-    fetchBookings();
-  };
-
-  const handleStatusChange = (newStatus: string) => {
-    setStatus(newStatus);
-    setCurrentPage(1);
-  };
-
-  const formatDate = (dateString: string) => {
-    if (!dateString) return 'N/A';
+  const change = async (row: BookingRow, to: BookingStatus) => {
+    setBusy(row.id);
     try {
-      return new Date(dateString).toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric'
-      });
-    } catch {
-      return dateString;
-    }
-  };
-
-  const getCustomerName = (booking: Booking) => {
-    if (booking.customer) return booking.customer;
-    if (booking.customer_first_name && booking.customer_last_name) {
-      return `${booking.customer_first_name} ${booking.customer_last_name}`;
-    }
-    return 'Unknown Customer';
-  };
-
-  const getVehicleName = (booking: Booking) => {
-    if (booking.vehicle) return booking.vehicle;
-    if (booking.make && booking.model) return `${booking.make} ${booking.model}`;
-    return 'Unknown Vehicle';
-  };
-
-  const getCustomerEmail = (booking: Booking) => {
-    return booking.email || booking.customer_email || 'No email';
-  };
-
-  const getPlateNumber = (booking: Booking) => {
-    return booking.plate || booking.license_plate || 'No plate';
-  };
-
-  const getBookingAmount = (booking: Booking) => {
-    const amount = booking.amount || booking.total_amount || 0;
-    return formatPrice ? formatPrice(amount) : `₣${amount}`;
-  };
-
-  const getDuration = (booking: Booking) => {
-    if (booking.duration) return booking.duration;
-    if (booking.duration_days) return `${booking.duration_days} days`;
-    return 'N/A';
-  };
-
-  const getDateRange = (booking: Booking) => {
-    const startDate = booking.dateFrom || booking.start_date;
-    const endDate = booking.dateTo || booking.end_date;
-    return {
-      start: startDate ? formatDate(startDate) : 'N/A',
-      end: endDate ? formatDate(endDate) : 'N/A'
-    };
-  };
-
-  const getStatusColor = (status: string) => {
-    const normalizedStatus = status?.toLowerCase() || '';
-    return statusColors[normalizedStatus] || "text-gray-500";
-  };
-
-  const getStatusDotColor = (status: string) => {
-    const normalizedStatus = status?.toLowerCase() || '';
-    return dotColors[normalizedStatus] || "bg-gray-400";
-  };
-
-  const formatStatus = (status: string) => {
-    if (!status) return 'Unknown';
-    return status.charAt(0).toUpperCase() + status.slice(1).toLowerCase();
-  };
-
-  const handleSetUnavailable = async (vehicleId: number) => {
-    try {
-      await apiClient.put(`/vehicles/${vehicleId}`, { status: 'inactive' });
-      alert('Vehicle marked as unavailable!');
-      // Optionally refresh bookings/vehicles list here
-    } catch (err) {
-      alert('Failed to mark vehicle as unavailable.');
-    }
-  };
-
-  const sendTrackingPing = async () => {
-    if (!trackingVehicleId) {
-      setTrackingError("Missing vehicle id for tracking.");
-      return;
-    }
-    setTrackingLoading(true);
-    try {
-      const baseLat = -1.9441;
-      const baseLng = 30.0619;
-      const jitter = () => (Math.random() - 0.5) * 0.002;
-      const payload: any = {
-        vehicle_id: trackingVehicleId,
-        latitude: baseLat + jitter(),
-        longitude: baseLng + jitter(),
-        speed: Math.round(30 + Math.random() * 20),
-        status: "online",
-      };
-      if (trackingBookingId) {
-        payload.booking_id = Number(trackingBookingId);
-      }
-      const res = await apiClient.post("/tracking/update", payload);
-      if (!res.success) {
-        setTrackingError(res.message || "Failed to send tracking ping.");
-      }
-    } catch (err: any) {
-      setTrackingError(err?.message || "Failed to send tracking ping.");
+      const updated: any = await ownerApi.setBookingStatus(row.id, to);
+      toast.success(to === "confirmed" && updated?.contract ? `Booking confirmed — contract ${updated.contract.number} sent to the customer to sign.` : SUCCESS[to]);
+      setSelected((cur) => (cur && cur.id === row.id ? { ...cur, ...updated } : cur));
+      await load();
+    } catch (e) {
+      toast.error(errorText(e));
     } finally {
-      setTrackingLoading(false);
+      setBusy(null);
+      setConfirm(null);
     }
   };
+
+  const request = (row: BookingRow, to: BookingStatus, label: string) =>
+    to === "cancelled" ? setConfirm({ row, to, label }) : change(row, to);
+
+  const tabs = useMemo(
+    () => [
+      { value: "all" as TabKey, label: "All", count: stats?.totalBookings },
+      { value: "pending" as TabKey, label: "Requests", count: stats?.pendingBookings },
+      { value: "confirmed" as TabKey, label: "Confirmed", count: stats?.confirmedBookings },
+      { value: "active" as TabKey, label: "On trip", count: stats?.inProgressBookings },
+      { value: "completed" as TabKey, label: "Completed", count: stats?.completedBookings },
+      { value: "cancelled" as TabKey, label: "Cancelled", count: stats?.cancelledBookings },
+    ],
+    [stats]
+  );
+
+  const person = (r: BookingRow) => [r.customer_first_name, r.customer_last_name].filter(Boolean).join(" ") || "Customer";
+  const car = (r: BookingRow) => [r.make, r.model].filter(Boolean).join(" ") || "Vehicle";
+
+  const ActionButtons = ({ row, size = "sm" }: { row: BookingRow; size?: "sm" | "md" }) => (
+    <div className="flex flex-wrap justify-end gap-1.5">
+      {actionsFor(row.status).map((a) => (
+        <Button
+          key={a.to}
+          size={size}
+          variant={a.tone}
+          icon={a.icon}
+          loading={busy === row.id}
+          onClick={(e) => {
+            e.stopPropagation();
+            request(row, a.to, a.label);
+          }}
+        >
+          {a.label}
+        </Button>
+      ))}
+    </div>
+  );
 
   return (
-    <div className={`min-h-screen p-4 md:p-8 ${settings?.darkMode ? 'bg-gray-900' : 'bg-gray-50'}`}>
-      {/* Header */}
-      <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 mb-6">
-        <div className="flex items-center w-full lg:w-auto">
-          <form onSubmit={handleSearch} className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 w-4 h-4" />
-            <input
-              type="text"
-              placeholder="Search bookings..."
-              className={`pl-10 pr-4 py-3 rounded-lg border focus:outline-none focus:ring-2 focus:ring-blue-500 w-full lg:w-96 shadow-sm transition-colors ${settings?.darkMode
-                ? 'bg-gray-800 border-gray-700 text-white placeholder-gray-400'
-                : 'bg-white border-gray-300 text-gray-900 placeholder-gray-500'
-                }`}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </form>
-          <button
-            onClick={handleRefresh}
-            disabled={refreshing}
-            className={`ml-3 p-3 rounded-lg transition-colors ${settings?.darkMode
-              ? 'bg-gray-800 hover:bg-gray-700 text-white'
-              : 'bg-white hover:bg-gray-50 text-gray-700'
-              } border shadow-sm disabled:opacity-50`}
-          >
-            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
+    <Page>
+      <PageHeader
+        title="Bookings"
+        subtitle={role === "customer" ? "Your trips and requests." : "Requests, upcoming trips and history for your cars."}
+        actions={
+          role !== "customer" && stats ? (
+            <span className="text-[12.5px] text-muted-foreground">
+              Booked income <span className="font-semibold text-foreground tabular-nums">{formatPrice(stats.totalRevenue || 0)}</span>
+            </span>
+          ) : null
+        }
+      />
 
-        <div className="flex items-center gap-3 lg:gap-4 ml-auto lg:ml-0">
-          <button className={`p-3 rounded-lg shadow-sm transition-colors ${settings?.darkMode ? 'bg-gray-800 hover:bg-gray-700' : 'bg-white hover:bg-gray-50'
-            }`}>
-            <Bell className="w-4 h-4" />
-          </button>
-          <div className={`rounded-lg px-4 py-2 flex items-center gap-2 shadow-sm ${settings?.darkMode ? 'bg-gray-800' : 'bg-white'
-            }`}>
-            <span className="text-sm font-medium">EN</span>
-            <ChevronDown className="w-4 h-4 text-gray-400" />
-          </div>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <Tabs<TabKey>
+          label="Filter bookings by status"
+          value={tab}
+          onChange={(v) => setParams(v === "all" ? {} : { status: v }, { replace: true })}
+          options={tabs}
+        />
+        <div className="relative w-full sm:w-64">
+          <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <input
+            type="search"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            placeholder="Search customer, car or plate"
+            aria-label="Search bookings"
+            className="h-9 w-full rounded-[6px] border border-transparent bg-card pl-8 pr-3 text-[13px] outline-none placeholder:text-muted-foreground focus:border-foreground/40"
+          />
         </div>
       </div>
 
-      {/* Stats Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 md:gap-6 mb-8">
-        <div className={`rounded-xl shadow-sm p-6 transition-colors ${settings?.darkMode ? 'bg-gray-800' : 'bg-white'
-          }`}>
-          <div className="flex items-center gap-4">
-            <div className="bg-blue-100 rounded-full p-3">
-              <ClipboardList className="w-6 h-6 text-blue-600" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-sm text-gray-500 font-medium leading-snug">Total Bookings</p>
-              <p className="text-lg md:text-xl font-bold">{stats.totalBookings.toLocaleString()}</p>
-            </div>
-          </div>
+      {error && (
+        <div className="mb-3">
+          <ErrorNote message={error} onRetry={() => { setLoading(true); load(); }} />
         </div>
+      )}
 
-        <div className={`rounded-xl shadow-sm p-6 transition-colors ${settings?.darkMode ? 'bg-gray-800' : 'bg-white'
-          }`}>
-          <div className="flex items-center gap-4">
-            <div className="bg-green-100 rounded-full p-3">
-              <Car className="w-6 h-6 text-green-600" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-sm text-gray-500 font-medium leading-snug">Active Bookings</p>
-              <p className="text-lg md:text-xl font-bold">{stats.activeBookings.toLocaleString()}</p>
-            </div>
-          </div>
-        </div>
-
-        <div className={`rounded-xl shadow-sm p-6 transition-colors ${settings?.darkMode ? 'bg-gray-800' : 'bg-white'
-          }`}>
-          <div className="flex items-center gap-4">
-            <div className="bg-yellow-100 rounded-full p-3">
-              <Clock className="w-6 h-6 text-yellow-600" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-sm text-gray-500 font-medium leading-snug">Pending Approval</p>
-              <p className="text-lg md:text-xl font-bold">{stats.pendingBookings.toLocaleString()}</p>
-            </div>
-          </div>
-        </div>
-
-        <div className={`rounded-xl shadow-sm p-6 transition-colors ${settings?.darkMode ? 'bg-gray-800' : 'bg-white'
-          }`}>
-          <div className="flex items-center gap-4">
-            <div className="bg-purple-100 rounded-full p-3">
-              <DollarSign className="w-6 h-6 text-purple-600" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-sm text-gray-500 font-medium leading-snug">Total Revenue</p>
-              <p className="text-lg md:text-xl font-bold">{formatPrice ? formatPrice(stats.totalRevenue) : `RWF ${stats.totalRevenue.toLocaleString()}`}</p>
-            </div>
-          </div>
-        </div>
-
-        <div className={`rounded-xl shadow-sm p-6 transition-colors ${settings?.darkMode ? 'bg-gray-800' : 'bg-white'
-          }`}>
-          <div className="flex items-center gap-4">
-            <div className="bg-indigo-100 rounded-full p-3">
-              <BarChart2 className="w-6 h-6 text-indigo-600" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-sm text-gray-500 font-medium leading-snug">Ongoing Bookings</p>
-              <p className="text-lg md:text-xl font-bold">{stats.ongoingBookings.toLocaleString()}</p>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Filters */}
-      <div className={`rounded-xl shadow-sm p-6 mb-6 transition-colors ${settings?.darkMode ? 'bg-gray-800' : 'bg-white'
-        }`}>
-        <div className="flex flex-wrap items-center gap-4">
-          <div className="flex items-center gap-2">
-            <Filter className="w-4 h-4 text-gray-500" />
-            <span className="text-sm font-medium text-gray-700">Filters:</span>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <Calendar className="w-4 h-4 text-gray-500" />
-            <input
-              type="date"
-              className={`border rounded-lg px-3 py-2 text-sm outline-none transition-colors ${settings?.darkMode
-                ? 'bg-gray-700 border-gray-600 text-white'
-                : 'bg-gray-50 border-gray-300 text-gray-900'
-                }`}
-              value={dateFrom}
-              onChange={(e) => setDateFrom(e.target.value)}
-            />
-            <span className="text-gray-400 text-sm">to</span>
-            <input
-              type="date"
-              className={`border rounded-lg px-3 py-2 text-sm outline-none transition-colors ${settings?.darkMode
-                ? 'bg-gray-700 border-gray-600 text-white'
-                : 'bg-gray-50 border-gray-300 text-gray-900'
-                }`}
-              value={dateTo}
-              onChange={(e) => setDateTo(e.target.value)}
-            />
-          </div>
-
-          <div className="flex gap-2 ml-auto">
-            {statusFilters.map((filter) => (
-              <button
-                key={filter}
-                type="button"
-                className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${status === filter
-                  ? "bg-blue-600 text-white shadow-md"
-                  : settings?.darkMode
-                    ? "bg-gray-700 text-gray-300 hover:bg-gray-600"
-                    : "bg-gray-100 text-gray-700 hover:bg-gray-200"
-                  }`}
-                onClick={() => handleStatusChange(filter)}
-              >
-                {filter}
-              </button>
+      <section className="overflow-hidden rounded-[8px] bg-card">
+        {loading ? (
+          <div className="space-y-2 p-5">
+            {Array.from({ length: 6 }, (_, i) => (
+              <Skeleton key={i} className="h-12" />
             ))}
           </div>
-        </div>
-      </div>
-
-      {/* Bookings Table */}
-      <div className={`rounded-xl shadow-sm overflow-hidden transition-colors ${settings?.darkMode ? 'bg-gray-800' : 'bg-white'
-        }`}>
-        <div className="overflow-x-auto">
-          <table className="min-w-full">
-            <thead className={`${settings?.darkMode ? 'bg-gray-700' : 'bg-gray-50'}`}>
-              <tr>
-                <th className="px-6 py-4 text-left text-sm font-semibold text-gray-700">Booking ID</th>
-                <th className="px-6 py-4 text-left text-sm font-semibold text-gray-700">Vehicle</th>
-                <th className="px-6 py-4 text-left text-sm font-semibold text-gray-700">Customer</th>
-                <th className="px-6 py-4 text-left text-sm font-semibold text-gray-700">Date Range</th>
-                <th className="px-6 py-4 text-left text-sm font-semibold text-gray-700">Duration</th>
-                <th className="px-6 py-4 text-left text-sm font-semibold text-gray-700">Amount</th>
-                <th className="px-6 py-4 text-left text-sm font-semibold text-gray-700">Status</th>
-                <th className="px-6 py-4 text-left text-sm font-semibold text-gray-700">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-200">
-              {loading ? (
-                <tr>
-                  <td colSpan={8} className="text-center py-12">
-                    <div className="flex items-center justify-center">
-                      <RefreshCw className="w-6 h-6 animate-spin text-blue-600 mr-2" />
-                      <span className="text-gray-500">Loading bookings...</span>
-                    </div>
-                  </td>
-                </tr>
-              ) : bookings.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="text-center py-12">
-                    <div className="flex flex-col items-center">
-                      <ClipboardList className="w-12 h-12 text-gray-400 mb-4" />
-                      <span className="text-gray-500 text-lg">No bookings found</span>
-                      <span className="text-gray-400 text-sm">Try adjusting your filters</span>
-                    </div>
-                  </td>
-                </tr>
-              ) : (
-                bookings.map((booking) => {
-                  const dateRange = getDateRange(booking);
-                  return (
-                    <tr key={booking.id} className={`hover:${settings?.darkMode ? 'bg-gray-700' : 'bg-gray-50'} transition-colors`}>
-                      <td className="px-6 py-4">
-                        <span className="font-semibold text-blue-600 hover:text-blue-800 cursor-pointer">
-                          #{booking.id}
-                        </span>
-                      </td>
-                      <td className="px-6 py-4">
-                        <div>
-                          <div className="font-medium">{getVehicleName(booking)}</div>
-                          <div className="text-sm text-gray-500">{getPlateNumber(booking)}</div>
+        ) : rows.length === 0 ? (
+          <Empty
+            icon={CalendarClock}
+            title={search ? "No bookings match your search" : tab === "pending" ? "No requests waiting" : "No bookings here yet"}
+            body={
+              search
+                ? "Try a different name, car or plate number."
+                : role === "customer"
+                  ? "Find a car you like and send a booking request."
+                  : "When customers book your cars, they'll appear here for you to confirm."
+            }
+            action={
+              role === "customer" ? (
+                <Button variant="primary" icon={Car} onClick={() => navigate("/Vehicles")}>
+                  Browse cars
+                </Button>
+              ) : null
+            }
+          />
+        ) : (
+          <>
+            {/* desktop table */}
+            <div className="hidden overflow-x-auto md:block">
+              <table className="w-full text-[13px]">
+                <thead>
+                  <tr className="border-b border-border text-left">
+                    {["Vehicle", role === "customer" ? "Owner" : "Customer", "Dates", "Pick-up", "Total", "Status", ""].map((h, i) => (
+                      <th key={i} className={`af-label px-4 py-3 font-medium ${i === 4 ? "text-right" : ""}`}>
+                        {h}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr
+                      key={r.id}
+                      onClick={() => setSelected(r)}
+                      className="cursor-pointer border-b border-border transition last:border-0 hover:bg-muted/50"
+                    >
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-3">
+                          <Thumb src={r.image ? resolveImage(r.image) : null} alt={car(r)} className="h-9 w-12" />
+                          <div className="min-w-0">
+                            <p className="truncate font-medium">{car(r)}</p>
+                            <p className="truncate text-[11.5px] text-muted-foreground">{r.license_plate}</p>
+                          </div>
                         </div>
                       </td>
-                      <td className="px-6 py-4">
-                        <div>
-                          <div className="font-medium">{getCustomerName(booking)}</div>
-                          <div className="text-sm text-gray-500">{getCustomerEmail(booking)}</div>
-                        </div>
+                      <td className="px-4 py-3">
+                        <p className="font-medium">{role === "customer" ? [(r as any).owner_first_name, (r as any).owner_last_name].filter(Boolean).join(" ") : person(r)}</p>
+                        <p className="text-[11.5px] text-muted-foreground">{role === "customer" ? "" : r.customer_phone || r.telephone || r.customer_email}</p>
                       </td>
-                      <td className="px-6 py-4">
-                        <div>
-                          <div className="font-medium">{dateRange.start}</div>
-                          <div className="text-sm text-gray-500">to {dateRange.end}</div>
-                        </div>
+                      <td className="whitespace-nowrap px-4 py-3">
+                        <p>{fmtRange(r.start_date, r.end_date)}</p>
+                        <p className="text-[11.5px] text-muted-foreground">
+                          {r.listing_type === "sale" ? "Purchase" : `${r.duration_days} day${r.duration_days === 1 ? "" : "s"}`}
+                        </p>
                       </td>
-                      <td className="px-6 py-4 font-medium">{getDuration(booking)}</td>
-                      <td className="px-6 py-4 font-bold">{getBookingAmount(booking)}</td>
-                      <td className="px-6 py-4">
-                        <div className="flex items-center gap-2">
-                          <span className={`inline-block w-2 h-2 rounded-full ${getStatusDotColor(booking.status || '')}`}></span>
-                          <span className={`font-semibold ${getStatusColor(booking.status || '')}`}>
-                            {formatStatus(booking.status || '')}
-                          </span>
-                        </div>
+                      <td className="max-w-[160px] truncate px-4 py-3 text-muted-foreground">{r.pickup_location || "—"}</td>
+                      <td className="whitespace-nowrap px-4 py-3 text-right font-medium tabular-nums">{formatPrice(r.total_amount)}</td>
+                      <td className="px-4 py-3">
+                        <StatusBadge status={r.status} />
                       </td>
-                      <td className="px-6 py-4">
-                        <div className="flex items-center gap-2">
-                          <button className="p-2 text-gray-600 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors">
-                            <Eye className="w-4 h-4" />
-                          </button>
-                          <button
-                            className="p-2 text-gray-600 hover:text-green-600 hover:bg-green-50 rounded-lg transition-colors"
-                            onClick={() => handleEditBooking(booking)}
-                          >
-                            <Edit className="w-4 h-4" />
-                          </button>
-                          <button
-                            className="p-2 text-gray-600 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                            onClick={() => handleDeleteBooking(booking.id)}
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                          <button
-                            className="p-2 text-gray-600 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
-                            onClick={() => openTracking(booking.id, booking.vehicle_id)}
-                            title="Track vehicle"
-                          >
-                            <MapPin className="w-4 h-4" />
-                          </button>
-                          {booking.status?.toLowerCase() === 'pending' && (
-                            <button
-                              className="p-2 text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors"
-                              onClick={() => handleConfirmBooking(booking.id)}
-                            >
-                              Confirm
-                            </button>
-                          )}
-                          <button
-                            onClick={() => handleSetUnavailable(Number(booking.vehicle_id))}
-                            title="Mark vehicle as unavailable"
-                            style={{
-                              background: '#f87171',
-                              color: '#fff',
-                              border: 'none',
-                              borderRadius: '4px',
-                              padding: '4px 8px',
-                              cursor: 'pointer'
-                            }}
-                          >
-                            <FaBan color="#fff" size={18} />
-                          </button>
-                        </div>
+                      <td className="px-4 py-3">
+                        <ActionButtons row={r} />
                       </td>
                     </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Pagination */}
-        {totalPages > 1 && (
-          <div className={`px-6 py-4 border-t ${settings?.darkMode ? 'border-gray-700' : 'border-gray-200'}`}>
-            <div className="flex items-center justify-between">
-              <div className="text-sm text-gray-500">
-                Showing {(currentPage - 1) * ITEMS_PER_PAGE + 1} to {Math.min(currentPage * ITEMS_PER_PAGE, stats.totalBookings)} of {stats.totalBookings} results
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  className={`px-3 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${settings?.darkMode
-                    ? 'bg-gray-700 hover:bg-gray-600 text-white'
-                    : 'bg-gray-100 hover:bg-gray-200 text-gray-700'
-                    }`}
-                  disabled={currentPage === 1}
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                >
-                  Previous
-                </button>
-                {Array.from({ length: Math.min(5, totalPages) }, (_, idx) => {
-                  const page = idx + 1;
-                  return (
-                    <button
-                      key={page}
-                      className={`px-3 py-2 rounded-lg text-sm font-medium transition-colors ${currentPage === page
-                        ? "bg-blue-600 text-white"
-                        : settings?.darkMode
-                          ? "bg-gray-700 hover:bg-gray-600 text-white"
-                          : "bg-gray-100 hover:bg-gray-200 text-gray-700"
-                        }`}
-                      onClick={() => setCurrentPage(page)}
-                    >
-                      {page}
-                    </button>
-                  );
-                })}
-                <button
-                  className={`px-3 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${settings?.darkMode
-                    ? 'bg-gray-700 hover:bg-gray-600 text-white'
-                    : 'bg-gray-100 hover:bg-gray-200 text-gray-700'
-                    }`}
-                  disabled={currentPage === totalPages}
-                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                >
-                  Next
-                </button>
-              </div>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          </div>
-        )}
-      </div>
 
-      {trackingBookingId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-          <div className={`w-full max-w-2xl mx-4 rounded-xl shadow-lg ${settings?.darkMode ? 'bg-gray-800 text-white' : 'bg-white'}`}>
-            <div className="flex items-center justify-between p-4 border-b border-gray-200/20">
-              <div className="font-semibold">Live Tracking — Booking #{trackingBookingId}</div>
-              <button onClick={closeTracking} className="text-sm px-3 py-1 rounded bg-gray-200 text-gray-800">Close</button>
-            </div>
-            <div className="p-4 space-y-4">
-              {trackingLastUpdated && (
-                <div className="text-xs text-gray-400">Last updated: {new Date(trackingLastUpdated).toLocaleTimeString()}</div>
-              )}
-              {trackingLoading && <div className="text-sm text-gray-500">Loading location...</div>}
-              {trackingError && <div className="text-sm text-red-500">{trackingError}</div>}
-              {!trackingLoading && !trackingError && !trackingData && (
-                <div className="text-sm text-gray-500">
-                  No tracking data yet.
-                  <button
-                    onClick={sendTrackingPing}
-                    className="ml-2 text-blue-600 underline text-sm"
-                  >
-                    Send test ping
+            {/* mobile cards */}
+            <ul className="divide-y divide-border md:hidden">
+              {rows.map((r) => (
+                <li key={r.id}>
+                  <button type="button" onClick={() => setSelected(r)} className="flex w-full gap-3 p-4 text-left">
+                    <Thumb src={r.image ? resolveImage(r.image) : null} alt={car(r)} className="h-12 w-16" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="truncate text-[13.5px] font-medium">{car(r)}</p>
+                        <StatusBadge status={r.status} />
+                      </div>
+                      <p className="truncate text-[12px] text-muted-foreground">
+                        {person(r)} · {fmtRange(r.start_date, r.end_date)}
+                      </p>
+                      <p className="mt-0.5 text-[12.5px] font-medium tabular-nums">{formatPrice(r.total_amount)}</p>
+                    </div>
                   </button>
-                </div>
-              )}
-              {trackingData && (
-                <>
-                  <div className="text-sm">
-                    <div>Lat: <span className="font-semibold">{trackingData.latitude}</span></div>
-                    <div>Lng: <span className="font-semibold">{trackingData.longitude}</span></div>
-                    {trackingData.speed !== null && <div>Speed: <span className="font-semibold">{trackingData.speed}</span> km/h</div>}
-                    {trackingData.fuel_level !== null && <div>Fuel: <span className="font-semibold">{trackingData.fuel_level}</span>%</div>}
-                    {trackingData.mileage !== null && <div>Mileage: <span className="font-semibold">{trackingData.mileage}</span> km</div>}
-                  </div>
-                  <div className="w-full h-64 rounded overflow-hidden border">
-                    <TrackingMap
-                      points={(trackingHistory.length ? trackingHistory : (trackingData ? [trackingData] : [])) as any}
-                      height={256}
-                    />
-                  </div>
-                  {trackingAlerts.length > 0 && (
-                    <div className="text-xs text-red-600 space-y-1">
-                      <div className="font-semibold">Alerts</div>
-                      {trackingAlerts.slice(0, 5).map((a, idx) => (
-                        <div key={idx}>
-                          {new Date(a.created_at).toLocaleTimeString()} — {a.message}
-                        </div>
-                      ))}
+                  {actionsFor(r.status).length > 0 && (
+                    <div className="px-4 pb-3">
+                      <ActionButtons row={r} />
                     </div>
                   )}
-                </>
-              )}
-            </div>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </section>
+
+      {!loading && totalPages > 1 && (
+        <nav className="mt-4 flex items-center justify-between text-[12.5px] text-muted-foreground" aria-label="Pagination">
+          <span>
+            {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, total)} of {total}
+          </span>
+          <div className="flex gap-1.5">
+            <Button size="sm" icon={ChevronLeft} disabled={page === 1} onClick={() => setPage((p) => p - 1)} aria-label="Previous page" />
+            <Button size="sm" icon={ChevronRight} disabled={page === totalPages} onClick={() => setPage((p) => p + 1)} aria-label="Next page" />
           </div>
-        </div>
+        </nav>
       )}
 
-      {trackingBookingId && (
-        <div className={`mt-6 rounded-xl p-4 border ${settings?.darkMode ? 'bg-gray-800 border-gray-700 text-white' : 'bg-white border-gray-200'}`}>
-          <div className="flex items-center justify-between mb-3">
-            <div className="font-semibold">Tracking Panel — Booking #{trackingBookingId}</div>
-            <button onClick={closeTracking} className="text-sm px-3 py-1 rounded bg-gray-200 text-gray-800">Stop Tracking</button>
-          </div>
-          {trackingLastUpdated && (
-            <div className="text-xs text-gray-400 mb-2">Last updated: {new Date(trackingLastUpdated).toLocaleTimeString()}</div>
-          )}
-          {trackingLoading && <div className="text-sm text-gray-500">Loading location...</div>}
-          {trackingError && <div className="text-sm text-red-500">{trackingError}</div>}
-          {!trackingLoading && !trackingError && !trackingData && (
-            <div className="text-sm text-gray-500">No tracking data yet.</div>
-          )}
-          {trackingData && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="text-sm space-y-1">
-                <div>Lat: <span className="font-semibold">{trackingData.latitude}</span></div>
-                <div>Lng: <span className="font-semibold">{trackingData.longitude}</span></div>
-                {trackingData.speed !== null && <div>Speed: <span className="font-semibold">{trackingData.speed}</span> km/h</div>}
-                {trackingData.fuel_level !== null && <div>Fuel: <span className="font-semibold">{trackingData.fuel_level}</span>%</div>}
-                {trackingData.mileage !== null && <div>Mileage: <span className="font-semibold">{trackingData.mileage}</span> km</div>}
-              </div>
-              <div className="w-full h-56 rounded overflow-hidden border">
-                <TrackingMap
-                  points={(trackingHistory.length ? trackingHistory : (trackingData ? [trackingData] : [])) as any}
-                  height={224}
-                />
-              </div>
-              {trackingAlerts.length > 0 && (
-                <div className="md:col-span-2 text-xs text-red-600 space-y-1">
-                  <div className="font-semibold">Alerts</div>
-                  {trackingAlerts.slice(0, 8).map((a, idx) => (
-                    <div key={idx}>
-                      {new Date(a.created_at).toLocaleTimeString()} — {a.message}
-                    </div>
-                  ))}
-                </div>
-              )}
+      {/* Details drawer */}
+      <Modal
+        side
+        open={!!selected}
+        onClose={() => setSelected(null)}
+        title={selected ? car(selected) : ""}
+        description={selected ? `Booking #${selected.id.slice(-6).toUpperCase()}` : ""}
+        footer={selected && actionsFor(selected.status).length ? <ActionButtons row={selected} size="md" /> : undefined}
+      >
+        {selected && (
+          <div className="space-y-5 text-[13px]">
+            <div className="overflow-hidden rounded-[8px] bg-muted">
+              {selected.image ? <img src={resolveImage(selected.image)} alt={car(selected)} className="aspect-[16/9] w-full object-cover" /> : <div className="aspect-[16/9]" />}
             </div>
-          )}
-        </div>
-      )}
-    </div>
+            <div className="flex items-center justify-between">
+              <StatusBadge status={selected.status} />
+              <span className="text-[12px] text-muted-foreground">Requested {fmtDate(selected.created_at, { day: "numeric", month: "short", year: "numeric" })}</span>
+            </div>
+
+            {role !== "customer" && (
+              <section>
+                <p className="af-label mb-2">Customer</p>
+                <div className="flex items-center gap-3">
+                  <span className="grid size-10 place-items-center rounded-full bg-muted text-[13px] font-semibold">
+                    {initials(selected.customer_first_name, selected.customer_last_name)}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="font-medium">{person(selected)}</p>
+                    <p className="truncate text-[12px] text-muted-foreground">{selected.customer_email}</p>
+                  </div>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {(selected.customer_phone || selected.telephone) && (
+                    <a href={`tel:${selected.customer_phone || selected.telephone}`} className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-border px-2.5 text-[12px] hover:border-foreground/40">
+                      <Phone className="size-3.5" /> Call
+                    </a>
+                  )}
+                  {waLink(selected.customer_phone || selected.telephone) && (
+                    <a href={waLink(selected.customer_phone || selected.telephone)!} target="_blank" rel="noreferrer" className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-border px-2.5 text-[12px] hover:border-foreground/40">
+                      <MessageCircle className="size-3.5" /> WhatsApp
+                    </a>
+                  )}
+                  {selected.customer_email && (
+                    <a href={`mailto:${selected.customer_email}`} className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-border px-2.5 text-[12px] hover:border-foreground/40">
+                      <Mail className="size-3.5" /> Email
+                    </a>
+                  )}
+                </div>
+              </section>
+            )}
+
+            <section>
+              <p className="af-label mb-2">Trip</p>
+              <dl className="divide-y divide-border rounded-[8px] border border-border">
+                {[
+                  ["Dates", fmtRange(selected.start_date, selected.end_date)],
+                  ["Length", selected.listing_type === "sale" ? "Purchase" : `${selected.duration_days} day${selected.duration_days === 1 ? "" : "s"}`],
+                  ["Pick-up", selected.pickup_location || "—"],
+                  ["Plate", selected.license_plate || "—"],
+                ].map(([k, v]) => (
+                  <div key={k} className="flex justify-between gap-4 px-3 py-2.5">
+                    <dt className="text-muted-foreground">{k}</dt>
+                    <dd className="text-right font-medium">{v}</dd>
+                  </div>
+                ))}
+              </dl>
+              {selected.pickup_location && (
+                <a
+                  href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(selected.pickup_location)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-2 inline-flex items-center gap-1.5 text-[12px] text-muted-foreground hover:text-foreground"
+                >
+                  <MapPin className="size-3.5" /> Open pick-up spot in Maps
+                </a>
+              )}
+            </section>
+
+            {contractable(selected.status) && (
+              <section>
+                <p className="af-label mb-2">Contract</p>
+                {contract === undefined ? (
+                  <Skeleton className="h-16" />
+                ) : contract ? (
+                  <div className="rounded-[8px] border border-border p-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <FileSignature className="size-4 shrink-0 text-muted-foreground" />
+                        <div className="min-w-0">
+                          <p className="font-medium tabular-nums">{contract.number}</p>
+                          <p className="truncate text-[12px] text-muted-foreground">
+                            {contract.status === "signed" ? `Signed by ${contract.signed_name}` : contract.template_name}
+                          </p>
+                        </div>
+                      </div>
+                      <StatusBadge status={contract.status} />
+                    </div>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <Button size="sm" variant={role === "customer" && contract.status === "issued" ? "primary" : "outline"} onClick={() => navigate(`/contracts/${contract.id}`)}>
+                        {role === "customer" && contract.status === "issued" ? "Read & sign" : "Open contract"}
+                      </Button>
+                      {role !== "customer" && contract.status === "issued" && contract.data?.customer_phone && (
+                        <a href={whatsappContract(contract)} target="_blank" rel="noreferrer" className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-border px-2.5 text-[12px] font-medium hover:border-foreground/40">
+                          <MessageCircle className="size-3.5" /> Send on WhatsApp
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                ) : role === "customer" ? (
+                  <p className="text-[12.5px] text-muted-foreground">The owner hasn't sent a contract for this booking yet.</p>
+                ) : (
+                  <div className="rounded-[8px] border border-dashed border-border p-3">
+                    <p className="text-[12.5px] text-muted-foreground">No contract yet. Create one from a template — the customer is emailed a link to sign it.</p>
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      {templates.length > 1 && (
+                        <select className="h-8 rounded-[6px] border border-input bg-background px-2 text-[12px]" value={templateId} onChange={(e) => setTemplateId(e.target.value)} aria-label="Contract template">
+                          {templates.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name}
+                              {t.is_default ? " (default)" : ""}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      <Button size="sm" variant="primary" icon={FileSignature} loading={issuing} onClick={issue}>
+                        Create contract
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+
+            <section>
+              <p className="af-label mb-2">Payment</p>
+              <dl className="divide-y divide-border rounded-[8px] border border-border">
+                {selected.listing_type !== "sale" && (selected as any).daily_rate ? (
+                  <div className="flex justify-between gap-4 px-3 py-2.5">
+                    <dt className="text-muted-foreground">
+                      {formatPrice((selected as any).daily_rate)} × {selected.duration_days} day{selected.duration_days === 1 ? "" : "s"}
+                    </dt>
+                    <dd className="tabular-nums">{formatPrice(selected.total_amount)}</dd>
+                  </div>
+                ) : null}
+                <div className="flex justify-between gap-4 px-3 py-2.5">
+                  <dt className="font-medium">Total</dt>
+                  <dd className="font-semibold tabular-nums">{formatPrice(selected.total_amount)}</dd>
+                </div>
+                <div className="flex justify-between gap-4 px-3 py-2.5">
+                  <dt className="text-muted-foreground">Method</dt>
+                  <dd className="capitalize">{selected.payment_method === "free" ? "Pay on pick-up" : selected.payment_method || "—"}</dd>
+                </div>
+              </dl>
+            </section>
+          </div>
+        )}
+      </Modal>
+
+      {/* Confirm destructive change */}
+      <Modal
+        size="sm"
+        open={!!confirm}
+        onClose={() => setConfirm(null)}
+        title={confirm ? `${confirm.label} this booking?` : ""}
+        description={confirm ? `${person(confirm.row)} · ${car(confirm.row)} · ${fmtRange(confirm.row.start_date, confirm.row.end_date)}` : ""}
+        footer={
+          <>
+            <Button onClick={() => setConfirm(null)}>Keep booking</Button>
+            <Button variant="primary" loading={!!busy} onClick={() => confirm && change(confirm.row, confirm.to)}>
+              {confirm?.label}
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[13px] text-muted-foreground">
+          {role === "customer" ? "The owner will be told you cancelled." : "The customer will be emailed that this booking was cancelled. This can't be undone."}
+        </p>
+      </Modal>
+    </Page>
   );
 };
 
-export default BookingPage;
+export default BookingsPage;

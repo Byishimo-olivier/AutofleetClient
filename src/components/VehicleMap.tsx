@@ -39,7 +39,7 @@ const VehicleMap: React.FC<VehicleMapProps> = ({ lat, lng, address }) => {
         style={{
           marginTop: '10px',
           padding: '8px 16px',
-          background: '#1976d2',
+          background: '#161616',
           color: '#fff',
           border: 'none',
           borderRadius: '4px',

@@ -1,197 +1,281 @@
-import React, { useEffect, useState } from "react";
-import { useNavigate, useLocation } from "react-router-dom";
-import {
-  BarChart2, Car, ClipboardList, MessageCircle, Users, User, LogOut, Star, FileText
-} from "lucide-react";
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
-import { apiClient } from "@/services/apiClient";
-import { useSettings } from '@/contexts/SettingContxt';
+import React, { useCallback, useEffect, useState } from "react";
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { toast } from "sonner";
+import { BarChart3, Download, FileText, Star } from "lucide-react";
+import { useSettings } from "@/contexts/SettingContxt";
+import { resolveImage } from "@/services/vehicleService";
+import { errorText, ownerApi } from "@/services/ownerService";
+import { axisProps, Button, ChartTooltip, compact, Empty, ErrorNote, Meter, Page, PageHeader, Panel, Skeleton, Stat, StatusBadge, Tabs, Thumb } from "@/components/dashboard/kit";
 
-function SidebarNavItem({ icon, label, to, active = false }: { icon: React.ReactNode; label: string; to: string; active?: boolean }) {
-  const navigate = useNavigate();
-  return (
-    <div
-      className={`flex items-center px-4 py-2.5 rounded-lg cursor-pointer transition text-sm ${active ? "bg-[#3d4f8f]" : "hover:bg-[#3d4f8f]/50"
-        }`}
-      onClick={() => navigate(to)}
-    >
-      {icon}
-      <span className="ml-3">{label}</span>
-    </div>
-  );
-}
+type Period = "3" | "6" | "12";
+
+const MonthlyBars: React.FC<{ data: any[]; dataKey: "revenue" | "bookings"; name: string; format: (n: number) => string; yFormat?: (n: number) => string }> = ({
+  data,
+  dataKey,
+  name,
+  format,
+  yFormat,
+}) => (
+  <ResponsiveContainer width="100%" height="100%">
+    <BarChart data={data} margin={{ top: 8, right: 4, left: -8, bottom: 0 }} barCategoryGap="28%">
+      <CartesianGrid vertical={false} stroke="var(--border)" />
+      <XAxis dataKey="label" {...axisProps} />
+      <YAxis {...axisProps} width={52} allowDecimals={false} tickFormatter={yFormat} />
+      <Tooltip cursor={{ fill: "var(--muted)" }} content={<ChartTooltip valueFormatter={format} labelFormatter={(l: string) => l} />} />
+      <Bar dataKey={dataKey} name={name} fill="var(--chart-1)" radius={[4, 4, 0, 0]} maxBarSize={40} />
+    </BarChart>
+  </ResponsiveContainer>
+);
 
 const AnalyticsPage: React.FC = () => {
-  const location = useLocation();
+  const { formatPrice } = useSettings();
+  const [period, setPeriod] = useState<Period>("6");
+  const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
-  const [stats, setStats] = useState<any[]>([]);
-  const [revenueData, setRevenueData] = useState<any[]>([]);
-  const [bookingsData, setBookingsData] = useState<any[]>([]);
-  const [vehicles, setVehicles] = useState<any[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const { settings, formatPrice, t } = useSettings();
+  const [exporting, setExporting] = useState(false);
+
+  const load = useCallback(async () => {
+    setError(null);
+    setLoading(true);
+    try {
+      const d = await ownerApi.summary(Number(period));
+      if (!d) throw new Error("No data");
+      setData(d);
+    } catch (e) {
+      setError(errorText(e, "We couldn't load analytics."));
+    } finally {
+      setLoading(false);
+    }
+  }, [period]);
 
   useEffect(() => {
-    setLoading(true);
-    apiClient.get<any>("/analytics/dashboard/summary")
-      .then(res => {
-        if (res.success && res.data) {
-          setStats(res.data.stats);
-          setRevenueData(res.data.revenueData);
-          setBookingsData(res.data.bookingsData);
-          setVehicles(res.data.vehicles);
-        } else {
-          setError(res.message || "Failed to load analytics");
-        }
-      })
-      .catch(() => setError("Failed to load analytics"))
-      .finally(() => setLoading(false));
-  }, []);
+    load();
+  }, [load]);
+
+  const t = data?.totals;
+  const vehicles: any[] = data?.vehicles || [];
+  const hasBookings = (data?.monthly || []).some((m: any) => m.bookings > 0);
+  const periodLabel = `last ${period} months`;
+  const statusRows = data ? (["pending", "confirmed", "active", "completed", "cancelled"] as const).map((s) => ({ s, n: data.statusBreakdown?.[s] || 0 })) : [];
+  const statusMax = Math.max(1, ...statusRows.map((r) => r.n));
+
+  /* ------------------------------------------------------------ export */
+
+  const rowsForExport = () =>
+    vehicles.map((v) => ({
+      Vehicle: v.name,
+      Year: v.year ?? "",
+      Plate: v.plate ?? "",
+      Status: v.status,
+      Revenue: v.revenue,
+      Bookings: v.bookings,
+      "Days booked (30d)": v.listing_type === "rent" ? v.bookedDays : "",
+      "Utilisation %": v.utilization ?? "",
+      Rating: v.reviews ? v.rating : "",
+      Reviews: v.reviews,
+    }));
+
+  const exportCsv = () => {
+    const rows = rowsForExport();
+    if (!rows.length) return toast.error("Nothing to export yet.");
+    const head = Object.keys(rows[0]);
+    const esc = (x: any) => `"${String(x ?? "").replace(/"/g, '""')}"`;
+    const csv = [head.map(esc).join(","), ...rows.map((r) => head.map((h) => esc((r as any)[h])).join(","))].join("\r\n");
+    const url = URL.createObjectURL(new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: `autofleet-vehicles-${period}m.csv` });
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const exportPdf = async () => {
+    if (!vehicles.length) return toast.error("Nothing to export yet.");
+    setExporting(true);
+    try {
+      const [pdf, { default: autoTable }] = await Promise.all([import("jspdf"), import("jspdf-autotable")]);
+      const JsPDF: any = (pdf as any).jsPDF || pdf.default;
+      const doc = new JsPDF({ orientation: "landscape" });
+      doc.setFontSize(16);
+      doc.text("AutoFleet Hub — fleet performance", 14, 18);
+      doc.setFontSize(10);
+      doc.setTextColor(110);
+      doc.text(`Period: ${periodLabel} · generated ${new Date().toLocaleDateString("en-GB")}`, 14, 25);
+      doc.text(
+        `Revenue ${formatPrice(t.revenue)}  ·  Bookings ${t.bookings}  ·  Utilisation ${t.utilization}%  ·  Avg rating ${t.avgRating || "—"}`,
+        14,
+        31
+      );
+      const rows = rowsForExport();
+      autoTable(doc, {
+        startY: 37,
+        head: [Object.keys(rows[0])],
+        body: rows.map((r) => Object.values(r).map((v, i) => (i === 4 ? formatPrice(Number(v)) : String(v)))),
+        styles: { fontSize: 9, cellPadding: 2.5 },
+        headStyles: { fillColor: [22, 22, 22], textColor: 255 },
+        alternateRowStyles: { fillColor: [246, 246, 246] },
+      });
+      doc.save(`autofleet-report-${period}m.pdf`);
+    } catch (e) {
+      toast.error("The PDF couldn't be created.");
+    } finally {
+      setExporting(false);
+    }
+  };
 
   return (
-    <div className="flex min-h-screen bg-gray-50">
-      {/* Main Content */}
-      <div className="flex-1 p-4 md:p-8">
-        {loading ? (
-          <div className="text-center text-gray-500 py-12">Loading analytics...</div>
-        ) : error ? (
-          <div className="text-center text-red-500 py-12">{error}</div>
-        ) : (
+    <Page>
+      <PageHeader
+        title="Analytics"
+        subtitle="Income, demand and how each car performs."
+        actions={
           <>
-            {/* Stats Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 md:gap-6 mb-6">
-              {stats.map((stat, i) => (
-                <div key={i} className="bg-white rounded-lg shadow flex items-center px-4 md:px-6 py-4 gap-4">
-                  <div className="bg-gray-100 rounded-full p-3">
-                    {stat.label === "Total Revenue" && <FileText className="w-5 h-5 text-blue-500" />}
-                    {stat.label === "Total Bookings" && <ClipboardList className="w-5 h-5 text-green-500" />}
-                    {stat.label === "Fleet Utilization" && <BarChart2 className="w-5 h-5 text-yellow-500" />}
-                    {stat.label === "Avg Rating" && <Star className="w-5 h-5 text-blue-500" />}
-                  </div>
-                  <div>
-                    <div className="text-xs text-gray-500">{stat.label}</div>
-                    <div className="text-xl font-bold">{stat.value}</div>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            {/* Charts */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-              {/* Revenue by Vehicle */}
-              <div className="bg-white rounded-lg shadow p-4 md:p-6">
-                <div className="flex items-center justify-between mb-2">
-                  <div className="font-semibold text-sm">Revenue by Vehicle</div>
-                  <select className="border rounded px-2 py-1 text-xs bg-gray-50">
-                    <option>This Month</option>
-                    <option>Last Month</option>
-                  </select>
-                </div>
-                <div className="h-48">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={revenueData}>
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis dataKey="name" />
-                      <YAxis />
-                      <Tooltip />
-                      <Bar dataKey="revenue" fill="#4c5fa3" radius={[4, 4, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-              {/* Bookings per Vehicle */}
-              <div className="bg-white rounded-lg shadow p-4 md:p-6">
-                <div className="flex items-center justify-between mb-2">
-                  <div className="font-semibold text-sm">Bookings per Vehicle</div>
-                  <select className="border rounded px-2 py-1 text-xs bg-gray-50">
-                    <option>This Month</option>
-                    <option>Last Month</option>
-                  </select>
-                </div>
-                <div className="h-48">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart
-                      data={bookingsData}
-                      layout="vertical"
-                      margin={{ top: 5, right: 20, left: 20, bottom: 5 }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis type="number" />
-                      <YAxis dataKey="name" type="category" />
-                      <Tooltip />
-                      <Bar dataKey="bookings" fill="#4c5fa3" radius={[0, 4, 4, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-            </div>
-
-            {/* Detailed Vehicle Performance Table */}
-            <div className="bg-white rounded-xl shadow-lg p-0 overflow-hidden">
-              <div className="font-semibold text-sm px-4 md:px-6 pt-6 pb-2">Detailed Vehicle Performance</div>
-              <div className="overflow-x-auto">
-                <table className="min-w-full text-sm">
-                  <thead>
-                    <tr className="border-b">
-                      <th className="px-6 py-3 text-left font-semibold text-gray-700">Vehicle</th>
-                      <th className="px-6 py-3 text-left font-semibold text-gray-700">Revenue</th>
-                      <th className="px-6 py-3 text-left font-semibold text-gray-700">Bookings</th>
-                      <th className="px-6 py-3 text-left font-semibold text-gray-700">Utilization</th>
-                      <th className="px-6 py-3 text-left font-semibold text-gray-700">Avg Rating</th>
-                      <th className="px-6 py-3 text-left font-semibold text-gray-700">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {vehicles.map((v: any, i: number) => (
-                      <tr key={i} className="border-b last:border-b-0">
-                        <td className="px-6 py-4 flex items-center gap-2">
-                          <span className={`inline-block w-3 h-3 rounded-full bg-blue-500`}></span>
-                          <div>
-                            <div className="font-medium">{v.name}</div>
-                            <div className="text-xs text-gray-500">{v.type}</div>
-                          </div>
-                        </td>
-                        <td className="px-6 py-4">{v.revenue}</td>
-                        <td className="px-6 py-4">{v.bookings}</td>
-                        <td className="px-6 py-4">
-                          <div className="flex items-center gap-2">
-                            <div className="w-24 h-2 bg-gray-200 rounded">
-                              <div
-                                className="h-2 rounded bg-blue-500"
-                                style={{ width: `${v.utilization}%` }}
-                              />
-                            </div>
-                            <span className="text-xs">{v.utilization}%</span>
-                          </div>
-                        </td>
-                        <td className="px-6 py-4 flex items-center gap-1">
-                          <span className="font-semibold">{v.rating}</span>
-                          <Star className="w-4 h-4 text-yellow-400 fill-yellow-400" />
-                        </td>
-                        <td className="px-6 py-4">
-                          <span className="px-3 py-1 rounded text-xs font-semibold bg-gray-100 text-gray-700">
-                            {v.status}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              {/* Export Buttons */}
-              <div className="flex flex-col sm:flex-row justify-end gap-3 md:gap-4 px-4 md:px-6 py-4">
-                <button className="px-6 py-2 rounded bg-blue-900 text-white font-semibold shadow hover:bg-blue-800 text-sm">
-                  Export PDF
-                </button>
-                <button className="px-6 py-2 rounded bg-blue-100 text-blue-900 font-semibold shadow hover:bg-blue-200 text-sm">
-                  Export CSV
-                </button>
-              </div>
-            </div>
+            <Tabs<Period>
+              label="Period"
+              value={period}
+              onChange={setPeriod}
+              options={[
+                { value: "3", label: "3 months" },
+                { value: "6", label: "6 months" },
+                { value: "12", label: "12 months" },
+              ]}
+            />
+            <Button icon={Download} onClick={exportCsv} disabled={loading || !vehicles.length}>
+              CSV
+            </Button>
+            <Button icon={FileText} onClick={exportPdf} loading={exporting} disabled={loading || !vehicles.length}>
+              PDF
+            </Button>
           </>
-        )}
+        }
+      />
+
+      {error && (
+        <div className="mb-3">
+          <ErrorNote message={error} onRetry={load} />
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+        <Stat label="Revenue" loading={loading} value={t ? formatPrice(t.revenue) : "—"} hint={periodLabel} />
+        <Stat label="Bookings" loading={loading} value={t?.bookings ?? 0} hint={t ? `${t.completed} completed · ${t.cancelled} cancelled` : undefined} />
+        <Stat label="Avg booking" loading={loading} value={t ? formatPrice(t.avgBookingValue) : "—"} hint={t?.avgDuration ? `${t.avgDuration} days on average` : "—"} />
+        <Stat label="Utilisation" loading={loading} value={t ? `${t.utilization}%` : "—"} hint="Rental days booked, last 30 days" />
+        <Stat label="Rating" loading={loading} value={t?.avgRating ? t.avgRating.toFixed(1) : "—"} hint={t ? `${t.reviews} review${t.reviews === 1 ? "" : "s"}` : undefined} />
       </div>
-    </div>
+
+      <div className="mt-3 grid gap-3 lg:grid-cols-2">
+        <Panel title="Revenue by month" description="Confirmed, ongoing and completed bookings">
+          <div className="h-[230px]">
+            {loading ? (
+              <Skeleton className="size-full" />
+            ) : hasBookings ? (
+              <MonthlyBars data={data.monthly} dataKey="revenue" name="revenue" format={(v) => formatPrice(v)} yFormat={(v) => compact(v)} />
+            ) : (
+              <Empty compact icon={BarChart3} title="No revenue in this period" />
+            )}
+          </div>
+        </Panel>
+        <Panel title="Bookings by month" description="All requests received">
+          <div className="h-[230px]">
+            {loading ? (
+              <Skeleton className="size-full" />
+            ) : hasBookings ? (
+              <MonthlyBars data={data.monthly} dataKey="bookings" name="bookings" format={(v) => String(v)} />
+            ) : (
+              <Empty compact icon={BarChart3} title="No bookings in this period" />
+            )}
+          </div>
+        </Panel>
+      </div>
+
+      <div className="mt-3 grid gap-3 lg:grid-cols-[minmax(0,1fr)_300px]">
+        <Panel title="Vehicle performance" description={`Revenue and bookings for the ${periodLabel}; utilisation over the last 30 days`} bodyClassName="!px-0 !pb-1">
+          {loading ? (
+            <div className="px-5 pb-4">
+              <Skeleton className="h-48" />
+            </div>
+          ) : vehicles.length === 0 ? (
+            <Empty compact title="No vehicles yet" body="Add a car to start tracking its performance." />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[640px] text-[13px]">
+                <thead>
+                  <tr className="text-left">
+                    {["Vehicle", "Revenue", "Bookings", "Utilisation", "Rating", "Status"].map((h, i) => (
+                      <th key={h} className={`af-label px-5 pb-2 font-medium ${i === 1 || i === 2 ? "text-right" : ""}`}>
+                        {h}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {vehicles.map((v) => (
+                    <tr key={v.id} className="border-t border-border">
+                      <td className="px-5 py-3">
+                        <div className="flex items-center gap-3">
+                          <Thumb src={v.image ? resolveImage(v.image) : null} alt={v.name} className="h-9 w-12" />
+                          <div className="min-w-0">
+                            <p className="truncate font-medium">{v.name}</p>
+                            <p className="truncate text-[11.5px] text-muted-foreground">
+                              {v.year} · {v.plate}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="whitespace-nowrap px-5 py-3 text-right tabular-nums">{formatPrice(v.revenue)}</td>
+                      <td className="px-5 py-3 text-right tabular-nums">{v.bookings}</td>
+                      <td className="w-[180px] px-5 py-3">
+                        {v.utilization === null ? (
+                          <span className="text-[12px] text-muted-foreground">For sale</span>
+                        ) : (
+                          <div className="flex items-center gap-2">
+                            <div className="w-24 shrink-0">
+                              <Meter value={v.utilization} label={`${v.name} utilisation`} />
+                            </div>
+                            <span className="w-14 shrink-0 text-right text-[12px] tabular-nums text-muted-foreground">{v.bookedDays}/30 d</span>
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-5 py-3">
+                        {v.reviews ? (
+                          <span className="inline-flex items-center gap-1 tabular-nums">
+                            <Star className="size-3.5 fill-star text-star" /> {Number(v.rating).toFixed(1)}
+                            <span className="text-[11.5px] text-muted-foreground">({v.reviews})</span>
+                          </span>
+                        ) : (
+                          <span className="text-[12px] text-muted-foreground">—</span>
+                        )}
+                      </td>
+                      <td className="px-5 py-3">
+                        <StatusBadge status={String(v.status).toLowerCase()} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
+
+        <Panel title="Booking outcomes" description={periodLabel}>
+          {loading ? (
+            <Skeleton className="h-40" />
+          ) : (
+            <ul className="space-y-3.5">
+              {statusRows.map(({ s, n }) => (
+                <li key={s}>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <StatusBadge status={s} />
+                    <span className="text-[13px] font-medium tabular-nums">{n}</span>
+                  </div>
+                  <Meter value={n} max={statusMax} label={`${s} bookings`} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+      </div>
+    </Page>
   );
 };
 

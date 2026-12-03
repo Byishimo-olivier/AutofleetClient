@@ -1,1143 +1,675 @@
-import { useEffect, useState } from 'react';
-import { Car, CheckCircle, XCircle, Sparkles, Loader2 } from 'lucide-react';
-import { apiClient, STATIC_BASE_URL } from "@/services/apiClient";
-import { aiService } from '@/services/aiService';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { toast } from "sonner";
+import { Car, ExternalLink, ImagePlus, LocateFixed, Pause, Pencil, Play, Plus, Search, Sparkles, Star, Trash2, X } from "lucide-react";
+import { apiClient } from "@/services/apiClient";
+import { aiService } from "@/services/aiService";
+import { useSettings } from "@/contexts/SettingContxt";
+import { listVehicles, resolveImage, vehicleImages } from "@/services/vehicleService";
+import { errorText } from "@/services/ownerService";
+import { Button, Empty, ErrorNote, Field, fieldCls, Modal, Page, PageHeader, Skeleton, StatusBadge, Tabs } from "@/components/dashboard/kit";
 
-import { useSettings } from '@/contexts/SettingContxt';
-import { useAuth } from '@/contexts/AuthContext';
+type StatusKey = "all" | "available" | "rented" | "maintenance" | "inactive";
+const TYPES = ["sedan", "suv", "van", "truck"];
+const MAX_PHOTOS = 5;
+const THIS_YEAR = new Date().getFullYear();
 
-interface Vehicle {
-  id: number;
-  make: string;
-  model: string;
-  type: string;
-  status: string;
-  bookings: number;
-  daily_rate: number; // keep as daily_rate
-  license_plate: string;
-  images?: string[]; // <-- Add this line
-  locationAddress?: string;
-  locationLat?: string;
-  locationLng?: string;
-  location_lat?: string;
-  location_lng?: string;
-}
-
-interface VehicleForm {
+interface FormState {
   make: string;
   model: string;
   year: string;
-  plateNumber: string;
-  category: string;
+  type: string;
+  plate: string;
   color: string;
   seats: string;
   transmission: string;
-  fuelType: string;
-  dailyRate: string;
+  fuel: string;
+  listing: "rent" | "sale";
+  price: string;
   description: string;
-  features: string;
-  images: File[];
-  locationLat: string;
-  locationLng: string;
-  locationAddress: string;
-  listing_type: string;
-  selling_price: string;
-  alerts_enabled: boolean;
-  overspeed_enabled: boolean;
-  geofence_enabled: boolean;
-  tamper_enabled: boolean;
-  speed_limit_kmh: string;
-  geofence_lat: string;
-  geofence_lng: string;
-  geofence_radius_m: string;
-  alert_cooldown_minutes: string;
+  features: string[];
+  address: string;
+  lat: string;
+  lng: string;
+  keptImages: string[]; // raw stored URLs/paths
 }
 
-const initialForm: VehicleForm = {
-  make: '',
-  model: '',
-  year: '',
-  plateNumber: '',
-  category: '',
-  color: '',
-  seats: '',
-  transmission: 'automatic',
-  fuelType: 'gasoline',
-  dailyRate: '',
-  description: '',
-  features: '',
-  images: [],
-  locationLat: '',
-  locationLng: '',
-  locationAddress: '',
-  listing_type: 'rent',
-  selling_price: '',
-  alerts_enabled: true,
-  overspeed_enabled: true,
-  geofence_enabled: false,
-  tamper_enabled: true,
-  speed_limit_kmh: '',
-  geofence_lat: '',
-  geofence_lng: '',
-  geofence_radius_m: '',
-  alert_cooldown_minutes: '10',
+const EMPTY: FormState = {
+  make: "",
+  model: "",
+  year: String(THIS_YEAR - 3),
+  type: "sedan",
+  plate: "",
+  color: "",
+  seats: "5",
+  transmission: "automatic",
+  fuel: "gasoline",
+  listing: "rent",
+  price: "",
+  description: "",
+  features: [],
+  address: "",
+  lat: "",
+  lng: "",
+  keptImages: [],
 };
 
-const VehiclesPage: React.FC = () => {
-  const { settings, formatPrice, t } = useSettings();
-  const { user } = useAuth();
-  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [showModal, setShowModal] = useState(false);
-  const [form, setForm] = useState<VehicleForm>(initialForm);
-  const [uploadError, setUploadError] = useState<string | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [search, setSearch] = useState('');
-  const [category, setCategory] = useState('');
-  const [status, setStatus] = useState('');
-  const [generatingDescription, setGeneratingDescription] = useState(false);
-  const [deviceList, setDeviceList] = useState<any[]>([]);
-  const [deviceLabel, setDeviceLabel] = useState('');
-  const [deviceKeyLoading, setDeviceKeyLoading] = useState(false);
-  const [newDeviceKey, setNewDeviceKey] = useState<string | null>(null);
-  const [alertsSaving, setAlertsSaving] = useState(false);
-
-
-  useEffect(() => {
-    fetchVehicles();
-  }, []);
-
-  // Update fetchVehicles to use filters
-  const fetchVehicles = async () => {
+const statusKey = (v: any): StatusKey | "sold" => String(v.status || "").toLowerCase() as any;
+const label = (t: string) => (t === "suv" ? "SUV" : t.charAt(0).toUpperCase() + t.slice(1));
+const rawImages = (v: any): string[] => {
+  const imgs = v.images;
+  if (Array.isArray(imgs)) return imgs.filter(Boolean);
+  if (typeof imgs === "string") {
     try {
-      setLoading(true);
-      const params = new URLSearchParams();
-      if (search) params.append('search', search);
-      if (category && category !== 'All Categories') params.append('category', category.toLowerCase());
-      if (status && status !== 'All Status') params.append('status', status.toLowerCase());
-      // Add owner filter to only show vehicles owned by current user
-      params.append('ownerOnly', 'true');
-      const response = await apiClient.get(`/vehicles?${params.toString()}&userId=${encodeURIComponent(String(user?.id))}`);
-      const data = response.data as { vehicles: Vehicle[] };
-      setVehicles(data.vehicles || []);
-    } catch (error) {
-      console.error('Failed to fetch vehicles:', error);
-      setVehicles([]);
+      const p = JSON.parse(imgs);
+      return Array.isArray(p) ? p : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+};
+
+const VehiclesManagementPage: React.FC = () => {
+  const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const { formatPrice } = useSettings();
+
+  const [vehicles, setVehicles] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<StatusKey>("all");
+  const [search, setSearch] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [toDelete, setToDelete] = useState<any | null>(null);
+
+  // editor
+  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState<any | null>(null);
+  const [form, setForm] = useState<FormState>(EMPTY);
+  const [files, setFiles] = useState<File[]>([]);
+  const [errors, setErrors] = useState<Partial<Record<keyof FormState, string>>>({});
+  const [saving, setSaving] = useState(false);
+  const [writing, setWriting] = useState(false);
+  const [featureInput, setFeatureInput] = useState("");
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const load = useCallback(async () => {
+    setError(null);
+    try {
+      const { vehicles } = await listVehicles({ ownerOnly: true, limit: 100 });
+      setVehicles(vehicles);
+    } catch (e) {
+      setError(errorText(e, "We couldn't load your vehicles."));
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  const loadTrackingConfig = async (vehicleId: number) => {
-    try {
-      const [settingsRes, devicesRes] = await Promise.all([
-        apiClient.get<any>(`/tracking/vehicle/${vehicleId}/alert-settings`),
-        apiClient.get<any>(`/tracking/vehicle/${vehicleId}/devices`)
-      ]);
-      if (settingsRes?.success && settingsRes.data) {
-        const s = settingsRes.data;
-        setForm(prev => ({
-          ...prev,
-          alerts_enabled: s.alerts_enabled ?? true,
-          overspeed_enabled: s.overspeed_enabled ?? true,
-          geofence_enabled: s.geofence_enabled ?? false,
-          tamper_enabled: s.tamper_enabled ?? true,
-          speed_limit_kmh: s.speed_limit_kmh !== null && s.speed_limit_kmh !== undefined ? String(s.speed_limit_kmh) : '',
-          geofence_lat: s.geofence_lat !== null && s.geofence_lat !== undefined ? String(s.geofence_lat) : '',
-          geofence_lng: s.geofence_lng !== null && s.geofence_lng !== undefined ? String(s.geofence_lng) : '',
-          geofence_radius_m: s.geofence_radius_m !== null && s.geofence_radius_m !== undefined ? String(s.geofence_radius_m) : '',
-          alert_cooldown_minutes: s.alert_cooldown_minutes !== null && s.alert_cooldown_minutes !== undefined
-            ? String(s.alert_cooldown_minutes)
-            : '10'
-        }));
-      }
-      if (devicesRes?.success) {
-        setDeviceList(Array.isArray(devicesRes.data) ? devicesRes.data : []);
-      } else {
-        setDeviceList([]);
-      }
-    } catch (err) {
-      console.error('Failed to load tracking config:', err);
-      setDeviceList([]);
-    }
-  };
-
-  const saveAlertSettings = async (vehicleId: string) => {
-    setAlertsSaving(true);
-    try {
-      const payload = {
-        alerts_enabled: form.alerts_enabled,
-        overspeed_enabled: form.overspeed_enabled,
-        geofence_enabled: form.geofence_enabled,
-        tamper_enabled: form.tamper_enabled,
-        speed_limit_kmh: form.speed_limit_kmh !== '' ? Number(form.speed_limit_kmh) : null,
-        geofence_lat: form.geofence_lat !== '' ? Number(form.geofence_lat) : null,
-        geofence_lng: form.geofence_lng !== '' ? Number(form.geofence_lng) : null,
-        geofence_radius_m: form.geofence_radius_m !== '' ? Number(form.geofence_radius_m) : null,
-        alert_cooldown_minutes: form.alert_cooldown_minutes !== '' ? Number(form.alert_cooldown_minutes) : 10
-      };
-      await apiClient.put(`/tracking/vehicle/${vehicleId}/alert-settings`, payload);
-    } catch (err) {
-      console.error('Failed to save alert settings:', err);
-    } finally {
-      setAlertsSaving(false);
-    }
-  };
-
-  const generateDeviceKey = async () => {
-    if (!editingId) return;
-    setDeviceKeyLoading(true);
-    try {
-      const res: any = await apiClient.post('/tracking/device/register', {
-        vehicle_id: editingId,
-        label: deviceLabel || undefined
-      });
-      const apiKey = res?.data?.api_key || res?.api_key || res?.data?.data?.api_key || null;
-      if (apiKey) {
-        setNewDeviceKey(apiKey);
-      }
-      setDeviceLabel('');
-      await loadTrackingConfig(editingId);
-    } catch (err) {
-      console.error('Failed to generate device key:', err);
-    } finally {
-      setDeviceKeyLoading(false);
-    }
-  };
-
-  const revokeDeviceKey = async (deviceId: number) => {
-    if (!editingId) return;
-    try {
-      await apiClient.post('/tracking/device/revoke', { device_id: deviceId });
-      await loadTrackingConfig(editingId);
-    } catch (err) {
-      console.error('Failed to revoke device key:', err);
-    }
-  };
-
-  // Fetch when filters change
   useEffect(() => {
-    fetchVehicles();
-    // eslint-disable-next-line
-  }, [search, category, status]);
+    load();
+  }, [load]);
 
-  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
-    const { name, value } = e.target;
-    setForm(prev => ({ ...prev, [name]: value }));
-  };
-
-  const handleCheckboxChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const { name, checked } = e.target;
-    setForm(prev => ({ ...prev, [name]: checked }));
-  };
-
-  const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files) {
-      const files = Array.from(e.target.files);
-      setForm(prev => ({ ...prev, images: files as File[] }));
-      setUploadError(null);
+  // /Management-vehicles?new=1 opens the editor (used by the dashboard's "Add vehicle")
+  useEffect(() => {
+    if (params.get("new") === "1") {
+      openEditor(null);
+      setParams({}, { replace: true });
     }
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params]);
 
-  const handleAddVehicle = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setUploadError(null);
+  const previews = useMemo(() => files.map((f) => URL.createObjectURL(f)), [files]);
+  useEffect(() => () => previews.forEach((u) => URL.revokeObjectURL(u)), [previews]);
 
-    // 1️⃣ Prepare features array
-    const featuresArr = form.features
-      ? form.features.split(',').map(f => f.trim()).filter(Boolean)
-      : [];
+  const counts = useMemo(() => {
+    const c: Record<string, number> = { all: vehicles.length };
+    vehicles.forEach((v) => (c[statusKey(v)] = (c[statusKey(v)] || 0) + 1));
+    return c;
+  }, [vehicles]);
 
-    // 2️⃣ Prepare vehicle data
-    const vehicleData = {
-      make: form.make.trim(),
-      model: form.model.trim(),
-      year: form.year.trim(),
-      category: form.category.toLowerCase(),
-      plateNumber: form.plateNumber.trim(),
-      color: form.color.trim(),
-      seats: form.seats.trim(),
-      transmission: form.transmission.trim(),
-      fuelType: form.fuelType.trim(),
-      description: form.description.trim(),
-      features: featuresArr,
-      locationLat: form.locationLat.trim(),
-      locationLng: form.locationLng.trim(),
-      locationAddress: form.locationAddress.trim(),
-      listing_type: form.listing_type.trim(),
-      selling_price: form.selling_price.trim(),
-      daily_rate: form.dailyRate.trim(),
-      status: 'available', // <-- ADD THIS LINE
-    };
-
-    try {
-      let vehicleId = editingId;
-      if (editingId) {
-        // Edit mode: update vehicle
-        await apiClient.put(`/vehicles/${editingId}`, vehicleData);
-      } else {
-        // Add mode: create vehicle
-        const res: any = await apiClient.post('/vehicles', vehicleData);
-        vehicleId =
-          res.data?.data?.vehicleId ||
-          res.data?.vehicleId ||
-          res.data?.id ||
-          res.vehicleId ||
-          null;
-        if (!vehicleId) throw new Error('Vehicle ID not returned from backend.');
-        await saveAlertSettings(vehicleId);
-      }
-
-      // Images are stored by the upload endpoint after the vehicle gets its ObjectId.
-      if (form.images.length > 0 && vehicleId) {
-        const imgForm = new FormData();
-        form.images.forEach((file) => {
-          imgForm.append('images', file);
-        });
-        const uploadResponse = await apiClient.post(`/vehicle-images/upload/${vehicleId}`, imgForm);
-        if (!uploadResponse.success) {
-          throw new Error(uploadResponse.message || 'Vehicle images could not be saved.');
-        }
-      }
-
-      if (vehicleId) {
-        await saveAlertSettings(vehicleId);
-      }
-
-      setShowModal(false);
-      setForm(initialForm);
-      setEditingId(null); // Reset edit mode
-      setSuccessMessage(editingId ? 'Vehicle updated successfully!' : 'Vehicle added successfully!');
-      setTimeout(() => setSuccessMessage(null), 3000);
-      fetchVehicles();
-    } catch (err: any) {
-      const errorMsg =
-        err?.response?.data?.message ||
-        err?.message ||
-        'Failed to add/update vehicle. Please check your input.';
-      setUploadError(errorMsg);
-      console.error('Add/update vehicle error:', err);
-    }
-  };
-
-  const handleDetectLocation = () => {
-    if (!navigator.geolocation) {
-      setUploadError('Geolocation is not supported by your browser.');
-      return;
-    }
-    setUploadError(null);
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        setForm((prev) => ({
-          ...prev,
-          locationLat: position.coords.latitude.toString(),
-          locationLng: position.coords.longitude.toString(),
-        }));
-      },
-      (error) => {
-        setUploadError('Unable to retrieve your location.');
-      }
+  const shown = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return vehicles.filter(
+      (v) =>
+        (tab === "all" || statusKey(v) === tab) &&
+        (!q || `${v.make} ${v.model} ${v.license_plate} ${v.year}`.toLowerCase().includes(q))
     );
-  };
+  }, [vehicles, tab, search]);
 
-  const handleToggleStatus = async (vehicle: Vehicle) => {
-    const newStatus = vehicle.status === 'available' ? 'inactive' : 'available';
-    try {
-      await apiClient.put(`/vehicles/${vehicle.id}`, { status: newStatus });
-      fetchVehicles(); // Refresh list
-    } catch (err) {
-      alert('Failed to update vehicle status.');
-    }
-  };
+  /* ---------------------------------------------------------- editor */
 
-  const handleDeleteVehicle = async (vehicleId: string) => {
-    if (!window.confirm("Are you sure you want to delete this vehicle?")) return;
-    try {
-      await apiClient.delete(`/vehicles/${vehicleId}`);
-      fetchVehicles();
-    } catch (err) {
-      alert("Failed to delete vehicle.");
-    }
-  };
-
-  const handleAiGenerate = async () => {
-
-    if (!form.make || !form.model || !form.year) {
-      setUploadError('Please enter make, model, and year first to generate a description.');
-      return;
-    }
-
-    setGeneratingDescription(true);
-    try {
-      const description = await aiService.generateDescription({
-        make: form.make,
-        model: form.model,
-        year: form.year,
-        features: form.features
-      });
-
-      if (description) {
-        setForm(prev => ({ ...prev, description }));
-      } else {
-        setUploadError('AI generation failed. Please try again.');
-      }
-    } catch (err) {
-      console.error('AI Generate Error:', err);
-      setUploadError('AI service error.');
-    } finally {
-      setGeneratingDescription(false);
-    }
-  };
-
-  const handleEditVehicle = async (vehicle: Vehicle) => {
-
-    const v = vehicle as any; // Cast to access additional DB fields that might not be in the TS interface
-    setForm({
-      ...initialForm,
-      make: v.make || '',
-      model: v.model || '',
-      year: v.year ? String(v.year) : '',
-      plateNumber: v.license_plate || '',
-      category: v.type || v.category || '',
-      color: v.color || '',
-      seats: v.seats ? String(v.seats) : '',
-      transmission: v.transmission || 'automatic',
-      fuelType: v.fuel_type || v.fuelType || 'gasoline',
-      dailyRate: v.daily_rate ? String(v.daily_rate) : '',
-      description: v.description || '',
-      features: v.features ? (Array.isArray(v.features) ? v.features.join(', ') : v.features) : '',
-      images: [], // Images are handled separately via upload
-      locationLat: v.location_lat || v.locationLat || '',
-      locationLng: v.location_lng || v.locationLng || '',
-      locationAddress: v.locationAddress || '',
-      listing_type: v.listing_type || 'rent',
-      selling_price: v.selling_price ? String(v.selling_price) : '',
-    });
-    setEditingId(vehicle.id); // <-- Track which vehicle is being edited
-    setShowModal(true);
-    setNewDeviceKey(null);
-    await loadTrackingConfig(vehicle.id);
-  };
-
-  if (loading) {
-    return (
-      <div className={`min-h-screen ${settings.darkMode ? 'bg-gray-900' : 'bg-gray-50'}`}>
-        <div className="flex items-center justify-center h-64">
-          <div className={`text-lg ${settings.darkMode ? 'text-white' : 'text-gray-900'}`}>
-            Loading vehicles...
-          </div>
-        </div>
-      </div>
+  function openEditor(v: any | null) {
+    setEditing(v);
+    setErrors({});
+    setFiles([]);
+    setFeatureInput("");
+    setForm(
+      v
+        ? {
+            make: v.make || "",
+            model: v.model || "",
+            year: String(v.year || ""),
+            type: String(v.type || "sedan").toLowerCase(),
+            plate: v.license_plate || v.plate || "",
+            color: v.color || "",
+            seats: v.seats ? String(v.seats) : "",
+            transmission: v.transmission || "automatic",
+            fuel: v.fuel_type || "gasoline",
+            listing: v.listing_type === "sale" ? "sale" : "rent",
+            price: String((v.listing_type === "sale" ? v.selling_price : v.daily_rate) ?? ""),
+            description: v.description || "",
+            features: Array.isArray(v.features) ? v.features : [],
+            address: v.location_address || v.locationAddress || "",
+            lat: v.location_lat != null ? String(v.location_lat) : "",
+            lng: v.location_lng != null ? String(v.location_lng) : "",
+            keptImages: rawImages(v),
+          }
+        : EMPTY
     );
+    setOpen(true);
   }
 
+  const set = <K extends keyof FormState>(k: K, val: FormState[K]) => {
+    setForm((f) => ({ ...f, [k]: val }));
+    setErrors((e) => ({ ...e, [k]: undefined }));
+  };
+
+  const addFeature = (raw: string) => {
+    const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+    if (!parts.length) return;
+    setForm((f) => ({ ...f, features: [...new Set([...f.features, ...parts])].slice(0, 20) }));
+    setFeatureInput("");
+  };
+
+  const pickFiles = (list: FileList | null) => {
+    if (!list) return;
+    const room = MAX_PHOTOS - form.keptImages.length - files.length;
+    const picked = Array.from(list).filter((f) => f.type.startsWith("image/") && f.size <= 10 * 1024 * 1024);
+    if (picked.length < list.length) toast.error("Only images up to 10 MB can be added.");
+    if (picked.length > room) toast.error(`You can have up to ${MAX_PHOTOS} photos per car.`);
+    setFiles((cur) => [...cur, ...picked.slice(0, Math.max(0, room))]);
+  };
+
+  const validate = () => {
+    const e: Partial<Record<keyof FormState, string>> = {};
+    if (!form.make.trim()) e.make = "Required";
+    if (!form.model.trim()) e.model = "Required";
+    const y = Number(form.year);
+    if (!Number.isInteger(y) || y < 1980 || y > THIS_YEAR + 1) e.year = `Between 1980 and ${THIS_YEAR + 1}`;
+    if (!form.plate.trim()) e.plate = "Required";
+    if (form.seats && (!Number.isInteger(Number(form.seats)) || Number(form.seats) < 1 || Number(form.seats) > 60)) e.seats = "1 – 60";
+    if (!(Number(form.price) > 0)) e.price = form.listing === "rent" ? "Enter a daily price" : "Enter an asking price";
+    if ((form.lat && isNaN(Number(form.lat))) || (form.lng && isNaN(Number(form.lng)))) e.lat = "Coordinates must be numbers";
+    setErrors(e);
+    return Object.keys(e).length === 0;
+  };
+
+  const save = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    if (!validate()) return;
+    setSaving(true);
+    const payload: any = {
+      make: form.make.trim(),
+      model: form.model.trim(),
+      year: Number(form.year),
+      type: form.type,
+      category: form.type,
+      color: form.color.trim() || null,
+      seats: form.seats ? Number(form.seats) : null,
+      transmission: form.transmission,
+      fuel_type: form.fuel,
+      fuelType: form.fuel,
+      listing_type: form.listing,
+      daily_rate: form.listing === "rent" ? Number(form.price) : null,
+      selling_price: form.listing === "sale" ? Number(form.price) : null,
+      description: form.description.trim() || null,
+      features: form.features,
+      locationAddress: form.address.trim() || null,
+      ...(form.lat && form.lng ? { locationLat: Number(form.lat), locationLng: Number(form.lng) } : {}),
+    };
+    try {
+      let id = editing?.id as string | undefined;
+      if (editing) {
+        const res = await apiClient.put(`/vehicles/${id}`, { ...payload, licensePlate: form.plate.trim(), images: form.keptImages });
+        if (!res.success) throw new Error(res.message);
+      } else {
+        const res: any = await apiClient.post("/vehicles", { ...payload, licensePlate: form.plate.trim() });
+        id = res?.data?.vehicleId;
+        if (!res.success || !id) throw new Error(res.message || "The vehicle could not be created.");
+      }
+      if (files.length && id) {
+        const fd = new FormData();
+        files.forEach((f) => fd.append("images", f));
+        const up: any = await apiClient.post(`/vehicle-images/upload/${id}`, fd);
+        if (up && up.success === false) throw new Error(up.message || "Photos could not be uploaded.");
+      }
+      toast.success(editing ? "Vehicle updated." : "Vehicle submitted — it goes live once an admin approves it.");
+      setOpen(false);
+      await load();
+    } catch (e) {
+      toast.error(errorText(e, "Saving failed. Check the details and try again."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const writeDescription = async () => {
+    if (!form.make || !form.model || !form.year) {
+      toast.error("Add the make, model and year first.");
+      return;
+    }
+    setWriting(true);
+    try {
+      const text = await aiService.generateDescription({ make: form.make, model: form.model, year: form.year, features: form.features.join(", ") });
+      if (text) set("description", text);
+      else toast.error("The writing assistant is unavailable right now.");
+    } catch (e) {
+      toast.error(errorText(e, "The writing assistant is unavailable right now."));
+    } finally {
+      setWriting(false);
+    }
+  };
+
+  const locate = () => {
+    if (!navigator.geolocation) return toast.error("Your browser can't share location.");
+    navigator.geolocation.getCurrentPosition(
+      (p) => {
+        set("lat", p.coords.latitude.toFixed(6));
+        set("lng", p.coords.longitude.toFixed(6));
+        toast.success("Location added.");
+      },
+      () => toast.error("Location permission was denied.")
+    );
+  };
+
+  /* --------------------------------------------------------- actions */
+
+  const toggleMaintenance = async (v: any) => {
+    const to = statusKey(v) === "maintenance" ? "available" : "maintenance";
+    setBusy(v.id);
+    try {
+      const res = await apiClient.put(`/vehicles/${v.id}`, { status: to });
+      if (!res.success) throw new Error(res.message);
+      toast.success(to === "maintenance" ? "Paused — customers can't book it until you resume." : "Back online and bookable.");
+      await load();
+    } catch (e) {
+      toast.error(errorText(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const remove = async () => {
+    if (!toDelete) return;
+    setBusy(toDelete.id);
+    try {
+      const res = await apiClient.delete(`/vehicles/${toDelete.id}`);
+      if (!res.success) throw new Error(res.message);
+      toast.success("Vehicle deleted.");
+      setToDelete(null);
+      await load();
+    } catch (e) {
+      toast.error(errorText(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /* ------------------------------------------------------------ view */
+
+  const photoCount = form.keptImages.length + files.length;
+
   return (
-    <div className="p-4 md:p-8 bg-gray-50 min-h-screen">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 mb-8">
-        <div>
-          <h1 className="text-xl md:text-2xl font-bold text-gray-800">Vehicle Management</h1>
-          <p className="text-gray-600 text-sm mt-1">Manage your fleet of vehicles</p>
+    <Page>
+      <PageHeader
+        title="Vehicles"
+        subtitle="Your fleet, prices and availability."
+        actions={
+          <Button variant="primary" icon={Plus} onClick={() => openEditor(null)}>
+            Add vehicle
+          </Button>
+        }
+      />
+
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <Tabs<StatusKey>
+          label="Filter vehicles by status"
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: "all", label: "All", count: counts.all || 0 },
+            { value: "available", label: "Available", count: counts.available || 0 },
+            { value: "rented", label: "Rented", count: counts.rented || 0 },
+            { value: "maintenance", label: "Maintenance", count: counts.maintenance || 0 },
+            { value: "inactive", label: "Awaiting approval", count: counts.inactive || 0 },
+          ]}
+        />
+        <div className="relative w-full sm:w-60">
+          <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search make, model or plate"
+            aria-label="Search vehicles"
+            className="h-9 w-full rounded-[6px] border border-transparent bg-card pl-8 pr-3 text-[13px] outline-none placeholder:text-muted-foreground focus:border-foreground/40"
+          />
         </div>
-        <button
-          className="w-full sm:w-auto bg-blue-700 hover:bg-blue-800 text-white px-6 py-2 rounded-lg font-semibold flex items-center justify-center"
-          onClick={() => {
-            setForm(initialForm);
-            setEditingId(null);
-            setDeviceList([]);
-            setNewDeviceKey(null);
-            setShowModal(true);
-          }}
-        >
-          <Car className="w-5 h-5 mr-2" /> Add Vehicle
-        </button>
       </div>
 
-      {successMessage && (
-        <div className="mb-6 p-4 bg-green-50 border border-green-200 text-green-700 rounded-lg flex items-center">
-          <CheckCircle className="w-5 h-5 mr-2" />
-          {successMessage}
+      {error && (
+        <div className="mb-3">
+          <ErrorNote message={error} onRetry={() => { setLoading(true); load(); }} />
         </div>
       )}
 
-      {/* Filters */}
-      <div className="flex flex-wrap items-center gap-3 md:gap-4 mb-6">
-        <input
-          type="text"
-          placeholder="Search vehicles..."
-          className="px-4 py-2 border border-gray-300 rounded-lg flex-1 min-w-[200px]"
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-        />
-        <select
-          className="px-4 py-2 border border-gray-300 rounded-lg flex-1 sm:flex-none"
-          value={category}
-          onChange={e => setCategory(e.target.value)}
-        >
-          <option>All Categories</option>
-          <option>Sedan</option>
-          <option>SUV</option>
-          <option>Van</option>
-          <option>Truck</option>
-        </select>
-        <select
-          className="px-4 py-2 border border-gray-300 rounded-lg flex-1 sm:flex-none"
-          value={status}
-          onChange={e => setStatus(e.target.value)}
-        >
-          <option>All Status</option>
-          <option>Available</option>
-          <option>Rented</option>
-          <option>Maintenance</option>
-        </select>
-      </div>
-
-      {/* Vehicles Table */}
-      <div className="bg-white rounded-lg shadow overflow-x-auto">
-        <table className="min-w-full">
-          <thead className="bg-gray-50">
-            <tr>
-              <th className="px-6 py-3 text-left text-xs font-semibold text-gray-700 uppercase">Vehicle</th>
-              <th className="px-6 py-3 text-left text-xs font-semibold text-gray-700 uppercase">Type</th>
-              <th className="px-6 py-3 text-left text-xs font-semibold text-gray-700 uppercase">Status</th>
-              <th className="px-6 py-3 text-left text-xs font-semibold text-gray-700 uppercase">Bookings</th>
-              <th className="px-6 py-3 text-left text-xs font-semibold text-gray-700 uppercase">Price/Day</th>
-              <th className="px-6 py-3 text-left text-xs font-semibold text-gray-700 uppercase">Location</th>
-              <th className="px-6 py-3 text-left text-xs font-semibold text-gray-700 uppercase">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="bg-white divide-y divide-gray-200">
-            {loading ? (
-              <tr>
-                <td colSpan={6} className="text-center py-8 text-gray-500">Loading vehicles...</td>
-              </tr>
-            ) : vehicles.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="text-center py-8 text-gray-500">No vehicles found.</td>
-              </tr>
-            ) : (
-              vehicles.map((vehicle) => (
-                <tr key={vehicle.id} className="hover:bg-gray-50 transition">
-                  <td className="px-6 py-4 flex items-center gap-3">
-                    <div className="w-16 h-12 bg-gray-300 rounded-lg mr-3 overflow-hidden flex items-center justify-center">
-                      {vehicle.images && vehicle.images.length > 0 ? (
-                        <img
-                          src={
-                            vehicle.images[0].startsWith('http://') || vehicle.images[0].startsWith('https://')
-                              ? vehicle.images[0]
-                              : `${STATIC_BASE_URL}/${vehicle.images[0].replace(/^\/+/, '')}`
-                          }
-                          alt={`${vehicle.make} ${vehicle.model}`}
-                          className="w-full h-full object-cover"
-                          onError={e => {
-                            (e.target as HTMLImageElement).src = 'https://placehold.co/600x400?text=No+Image';
-                          }}
-                        />
-                      ) : (
-                        <Car className="w-5 h-5 text-gray-400" />
-                      )}
-                    </div>
-                    <div>
-                      <div className="font-medium text-gray-900">
-                        {vehicle.make} {vehicle.model}
-                      </div>
-                      <div className="text-xs text-gray-500">{vehicle.license_plate}</div>
-                    </div>
-                  </td>
-                  <td className="px-6 py-4 text-sm text-gray-600">
-                    {vehicle.type ? vehicle.type.charAt(0).toUpperCase() + vehicle.type.slice(1) : ''}
-                  </td>
-                  <td className="px-6 py-4">
-                    <span
-                      className={`px-3 py-1 rounded-full text-xs font-semibold ${vehicle.status === 'available'
-                        ? 'bg-green-100 text-green-700'
-                        : vehicle.status === 'rented'
-                          ? 'bg-blue-100 text-blue-700'
-                          : 'bg-yellow-100 text-yellow-700'
-                        }`}
-                    >
-                      {vehicle.status ? vehicle.status.charAt(0).toUpperCase() + vehicle.status.slice(1) : ''}
+      {loading ? (
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {Array.from({ length: 6 }, (_, i) => (
+            <Skeleton key={i} className="h-[300px] rounded-[8px]" />
+          ))}
+        </div>
+      ) : shown.length === 0 ? (
+        <section className="rounded-[8px] bg-card">
+          <Empty
+            icon={Car}
+            title={vehicles.length ? "No vehicles match" : "Add your first vehicle"}
+            body={vehicles.length ? "Try another filter or search." : "List a car with photos and a daily price. An admin reviews new listings before they go live."}
+            action={
+              !vehicles.length && (
+                <Button variant="primary" icon={Plus} onClick={() => openEditor(null)}>
+                  Add vehicle
+                </Button>
+              )
+            }
+          />
+        </section>
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {shown.map((v) => {
+            const s = statusKey(v);
+            const img = vehicleImages(v)[0];
+            const sale = v.listing_type === "sale";
+            return (
+              <article key={v.id} className="flex flex-col overflow-hidden rounded-[8px] bg-card">
+                <div className="relative aspect-[16/10] bg-muted">
+                  {img && <img src={img} alt={`${v.make} ${v.model}`} loading="lazy" className="size-full object-cover" />}
+                  <span className="absolute left-3 top-3">
+                    <StatusBadge status={s} />
+                  </span>
+                  {sale && (
+                    <span className="absolute right-3 top-3 rounded-full bg-foreground px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-background">
+                      For sale
                     </span>
-                  </td>
-                  <td className="px-6 py-4 text-gray-700">{vehicle.bookings || 0}</td>
-                  <td className="px-6 py-4 text-gray-700">${vehicle.daily_rate}</td>
-                  <td className="px-6 py-4 text-gray-700">
-                    <div>{vehicle.locationAddress}</div>
-                    {/* GPS Navigation Button under location */}
-                    {(vehicle.locationLat || vehicle.location_lat) && (vehicle.locationLng || vehicle.location_lng) && (
-                      <button
-                        className="mt-1 flex items-center gap-1 text-xs px-2 py-1 rounded bg-blue-100 text-blue-700 hover:bg-blue-200"
-                        title="Navigate to Vehicle Location"
-                        onClick={() => {
-                          const lat = vehicle.locationLat || vehicle.location_lat;
-                          const lng = vehicle.locationLng || vehicle.location_lng;
-                          const url = `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
-                          window.open(url, '_blank');
-                        }}
-                      >
-                        GPS Navigate
-                      </button>
-                    )}
-                  </td>
-                  <td className="px-6 py-4 flex gap-3">
-                    <button
-                      className="text-blue-600 hover:underline text-xs"
-                      onClick={() => handleEditVehicle(vehicle)}
-                    >
-                      Edit
-                    </button>
-                    <button
-                      className="text-red-600 hover:underline text-xs"
-                      onClick={() => handleDeleteVehicle(vehicle.id)}
-                    >
-                      Delete
-                    </button>
-                    <button
-                      className={`flex items-center gap-1 text-xs px-2 py-1 rounded 
-                        ${vehicle.status === 'available' ? 'bg-yellow-100 text-yellow-700 hover:bg-yellow-200' : 'bg-green-100 text-green-700 hover:bg-green-200'}`}
-                      onClick={() => handleToggleStatus(vehicle)}
-                      title={vehicle.status === 'available' ? 'Mark as Unavailable' : 'Mark as Available'}
-                    >
-                      {vehicle.status === 'available' ? (
+                  )}
+                </div>
+                <div className="flex flex-1 flex-col p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <h3 className="truncate text-[14px] font-semibold">
+                        {v.make} {v.model} <span className="font-normal text-muted-foreground">{v.year}</span>
+                      </h3>
+                      <p className="mt-0.5 truncate text-[12px] text-muted-foreground">
+                        {v.license_plate} · {label(String(v.type || "").toLowerCase())} · <span className="capitalize">{v.transmission}</span>
+                      </p>
+                    </div>
+                    <p className="shrink-0 text-right leading-tight">
+                      <span className="block text-[14px] font-semibold tabular-nums">{formatPrice(sale ? v.selling_price : v.daily_rate)}</span>
+                      <span className="text-[11px] text-muted-foreground">{sale ? "asking" : "per day"}</span>
+                    </p>
+                  </div>
+                  <div className="mt-3 flex items-center gap-4 text-[12px] text-muted-foreground">
+                    <span>
+                      <span className="font-medium text-foreground tabular-nums">{v.bookings || 0}</span> booking{v.bookings === 1 ? "" : "s"}
+                    </span>
+                    <span className="flex items-center gap-1">
+                      <Star className="size-3.5 fill-star text-star" />
+                      {v.reviews ? (
                         <>
-                          <XCircle className="w-4 h-4" /> Unavailable
+                          <span className="font-medium text-foreground">{Number(v.rating).toFixed(1)}</span> ({v.reviews})
                         </>
                       ) : (
-                        <>
-                          <CheckCircle className="w-4 h-4" /> Available
-                        </>
+                        "No reviews"
                       )}
-                    </button>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Pagination */}
-      <div className="flex justify-end mt-4">
-        <nav className="inline-flex rounded-md shadow-sm">
-          <button className="px-3 py-1 border border-gray-300 bg-white text-gray-700 rounded-l hover:bg-gray-100">1</button>
-          <button className="px-3 py-1 border-t border-b border-gray-300 bg-white text-gray-700 hover:bg-gray-100">2</button>
-          <button className="px-3 py-1 border border-gray-300 bg-white text-gray-700 rounded-r hover:bg-gray-100">3</button>
-        </nav>
-      </div>
-
-      {/* Add Vehicle Modal */}
-      {showModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center"
-          style={{
-            background: "rgba(0,0,0,0.5)",
-            backdropFilter: "blur(2px)",
-          }}
-        >
-          <div
-            className="bg-white rounded-xl shadow-lg w-full max-w-xl max-h-[90vh] overflow-y-auto p-4 md:p-8 relative m-4"
-            style={{ boxSizing: 'border-box' }}
-          >
-            <button
-              className="absolute top-4 right-4 text-gray-400 hover:text-gray-700 text-2xl"
-              onClick={() => {
-                setShowModal(false);
-                setForm(initialForm);
-                setUploadError(null);
-                setEditingId(null); // Reset edit mode
-                setDeviceList([]);
-                setNewDeviceKey(null);
-              }}
-              aria-label="Close"
-            >
-              &times;
-            </button>
-            <h2 className="text-lg font-bold mb-4">Add New Vehicle</h2>
-
-            {uploadError && (
-              <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
-                {uploadError}
-              </div>
-            )}
-
-            <form onSubmit={handleAddVehicle}>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-                {/* Make */}
-                <div>
-                  <label className="block text-sm font-medium mb-1">Make *</label>
-                  <input
-                    name="make"
-                    value={form.make}
-                    onChange={handleInputChange}
-                    className="w-full border px-3 py-2 rounded"
-                    placeholder="e.g., Toyota"
-                    required
-                  />
-                </div>
-                {/* Model */}
-                <div>
-                  <label className="block text-sm font-medium mb-1">Model *</label>
-                  <input
-                    name="model"
-                    value={form.model}
-                    onChange={handleInputChange}
-                    className="w-full border px-3 py-2 rounded"
-                    placeholder="e.g., Corolla"
-                    required
-                  />
-                </div>
-                {/* Year */}
-                <div>
-                  <label className="block text-sm font-medium mb-1">Year *</label>
-                  <input
-                    name="year"
-                    type="number"
-                    min="1900"
-                    max="2030"
-                    value={form.year}
-                    onChange={handleInputChange}
-                    className="w-full border px-3 py-2 rounded"
-                    placeholder="e.g., 2022"
-                    required
-                  />
-                </div>
-                {/* Plate Number */}
-                <div>
-                  <label className="block text-sm font-medium mb-1">Plate Number *</label>
-                  <input
-                    name="plateNumber"
-                    value={form.plateNumber}
-                    onChange={handleInputChange}
-                    className="w-full border px-3 py-2 rounded"
-                    placeholder="e.g., RAC 007D"
-                    required
-                  />
-                </div>
-                {/* Category */}
-                <div>
-                  <label className="block text-sm font-medium mb-1">Category *</label>
-                  <select
-                    name="category"
-                    value={form.category}
-                    onChange={handleInputChange}
-                    className="w-full border px-3 py-2 rounded"
-                    required
-                  >
-                    <option value="">Select Category</option>
-                    <option value="sedan">Sedan</option>
-                    <option value="suv">SUV</option>
-                    <option value="van">Van</option>
-                    <option value="truck">Truck</option>
-                  </select>
-                </div>
-                {/* Color */}
-                <div>
-                  <label className="block text-sm font-medium mb-1">Color</label>
-                  <input
-                    name="color"
-                    value={form.color}
-                    onChange={handleInputChange}
-                    className="w-full border px-3 py-2 rounded"
-                    placeholder="e.g., Red"
-                  />
-                </div>
-                {/* Seats */}
-                <div>
-                  <label className="block text-sm font-medium mb-1">Seats</label>
-                  <input
-                    name="seats"
-                    type="number"
-                    min="1"
-                    max="12"
-                    value={form.seats}
-                    onChange={handleInputChange}
-                    className="w-full border px-3 py-2 rounded"
-                    placeholder="e.g., 5"
-                  />
-                </div>
-                {/* Transmission */}
-                <div>
-                  <label className="block text-sm font-medium mb-1">Transmission</label>
-                  <select
-                    name="transmission"
-                    value={form.transmission}
-                    onChange={handleInputChange}
-                    className="w-full border px-3 py-2 rounded"
-                  >
-                    <option value="automatic">Automatic</option>
-                    <option value="manual">Manual</option>
-                  </select>
-                </div>
-                {/* Fuel Type */}
-                <div>
-                  <label className="block text-sm font-medium mb-1">Fuel Type</label>
-                  <select
-                    name="fuelType"
-                    value={form.fuelType}
-                    onChange={handleInputChange}
-                    className="w-full border px-3 py-2 rounded"
-                  >
-                    <option value="gasoline">Gasoline</option>
-                    <option value="diesel">Diesel</option>
-                    <option value="electric">Electric</option>
-                    <option value="hybrid">Hybrid</option>
-                  </select>
-                </div>
-                {/* Listing Type */}
-                <div>
-                  <label className="block text-sm font-medium mb-1">Listing Type *</label>
-                  <select
-                    name="listing_type"
-                    value={form.listing_type}
-                    onChange={handleInputChange}
-                    className="w-full border px-3 py-2 rounded"
-                    required
-                  >
-                    <option value="rent">Rent</option>
-                    <option value="sale">Sale</option>
-                  </select>
-                </div>
-                {/* Features */}
-                <div className="md:col-span-2">
-                  <label className="block text-sm font-medium mb-1">Features (comma separated)</label>
-                  <input
-                    name="features"
-                    value={form.features}
-                    onChange={handleInputChange}
-                    className="w-full border px-3 py-2 rounded"
-                    placeholder="e.g., Air Conditioning, Bluetooth, GPS"
-                  />
-                </div>
-                {/* Location Latitude and Longitude */}
-                <div className="md:col-span-2 flex flex-col sm:flex-row gap-2 items-end">
-                  <div className="w-full sm:flex-1">
-                    <label className="block text-sm font-medium mb-1">Location Latitude</label>
-                    <input
-                      name="locationLat"
-                      type="number"
-                      step="any"
-                      value={form.locationLat}
-                      onChange={handleInputChange}
-                      className="w-full border px-3 py-2 rounded"
-                      placeholder="e.g., -1.9441"
-                    />
+                    </span>
                   </div>
-                  <div className="w-full sm:flex-1">
-                    <label className="block text-sm font-medium mb-1">Location Longitude</label>
-                    <input
-                      name="locationLng"
-                      type="number"
-                      step="any"
-                      value={form.locationLng}
-                      onChange={handleInputChange}
-                      className="w-full border px-3 py-2 rounded"
-                      placeholder="e.g., 30.0619"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleDetectLocation}
-                    className="w-full sm:w-auto h-10 px-4 mb-0 sm:mb-1 bg-blue-600 text-white rounded hover:bg-blue-700"
-                    style={{ whiteSpace: 'nowrap' }}
-                  >
-                    Detect Location
-                  </button>
-                </div>
-                {/* Location Address */}
-                <div className="md:col-span-2">
-                  <label className="block text-sm font-medium mb-1">Location Address</label>
-                  <input
-                    name="locationAddress"
-                    value={form.locationAddress}
-                    onChange={handleInputChange}
-                    className="w-full border px-3 py-2 rounded"
-                    placeholder="e.g., Kigali, Rwanda"
-                  />
-                </div>
-                {/* Tracking & Alerts */}
-                <div className="md:col-span-2 border-t pt-4">
-                  <h3 className="text-sm font-semibold text-gray-800 mb-3">Tracking & Alerts</h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <label className="flex items-center gap-2 text-sm">
-                      <input
-                        type="checkbox"
-                        name="alerts_enabled"
-                        checked={form.alerts_enabled}
-                        onChange={handleCheckboxChange}
-                      />
-                      Enable alerts
-                    </label>
-                    <label className="flex items-center gap-2 text-sm">
-                      <input
-                        type="checkbox"
-                        name="overspeed_enabled"
-                        checked={form.overspeed_enabled}
-                        onChange={handleCheckboxChange}
-                      />
-                      Overspeed alerts
-                    </label>
-                    <label className="flex items-center gap-2 text-sm">
-                      <input
-                        type="checkbox"
-                        name="geofence_enabled"
-                        checked={form.geofence_enabled}
-                        onChange={handleCheckboxChange}
-                      />
-                      Geofence alerts
-                    </label>
-                    <label className="flex items-center gap-2 text-sm">
-                      <input
-                        type="checkbox"
-                        name="tamper_enabled"
-                        checked={form.tamper_enabled}
-                        onChange={handleCheckboxChange}
-                      />
-                      Tamper alerts
-                    </label>
-                    <div>
-                      <label className="block text-sm font-medium mb-1">Speed Limit (km/h)</label>
-                      <input
-                        name="speed_limit_kmh"
-                        type="number"
-                        step="0.1"
-                        value={form.speed_limit_kmh}
-                        onChange={handleInputChange}
-                        className="w-full border px-3 py-2 rounded"
-                        placeholder="e.g., 80"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium mb-1">Alert Cooldown (min)</label>
-                      <input
-                        name="alert_cooldown_minutes"
-                        type="number"
-                        min="1"
-                        value={form.alert_cooldown_minutes}
-                        onChange={handleInputChange}
-                        className="w-full border px-3 py-2 rounded"
-                        placeholder="10"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium mb-1">Geofence Center Lat</label>
-                      <input
-                        name="geofence_lat"
-                        type="number"
-                        step="any"
-                        value={form.geofence_lat}
-                        onChange={handleInputChange}
-                        className="w-full border px-3 py-2 rounded"
-                        placeholder="e.g., -1.9441"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium mb-1">Geofence Center Lng</label>
-                      <input
-                        name="geofence_lng"
-                        type="number"
-                        step="any"
-                        value={form.geofence_lng}
-                        onChange={handleInputChange}
-                        className="w-full border px-3 py-2 rounded"
-                        placeholder="e.g., 30.0619"
-                      />
-                    </div>
-                    <div className="md:col-span-2">
-                      <label className="block text-sm font-medium mb-1">Geofence Radius (meters)</label>
-                      <input
-                        name="geofence_radius_m"
-                        type="number"
-                        step="1"
-                        value={form.geofence_radius_m}
-                        onChange={handleInputChange}
-                        className="w-full border px-3 py-2 rounded"
-                        placeholder="e.g., 3000"
-                      />
-                    </div>
-                  </div>
-                  <p className="text-xs text-gray-500 mt-2">
-                    Overspeed and geofence alerts apply only during active bookings.
-                  </p>
-                </div>
-              </div>
-              {/* Description */}
-              <div className="mb-4">
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-sm font-medium">Description</label>
-                  <button
-                    type="button"
-                    onClick={handleAiGenerate}
-                    disabled={generatingDescription}
-                    className="flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700 disabled:opacity-50 transition-colors"
-                  >
-                    {generatingDescription ? (
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                    ) : (
-                      <Sparkles className="w-3 h-3" />
+                  {s === "inactive" && <p className="mt-3 rounded-[6px] bg-muted px-3 py-2 text-[12px] text-muted-foreground">An admin is reviewing this listing. You can still edit it.</p>}
+                  <div className="mt-auto flex flex-wrap gap-1.5 pt-4">
+                    <Button size="sm" icon={Pencil} onClick={() => openEditor(v)}>
+                      Edit
+                    </Button>
+                    {(s === "available" || s === "maintenance") && (
+                      <Button size="sm" icon={s === "maintenance" ? Play : Pause} loading={busy === v.id} onClick={() => toggleMaintenance(v)}>
+                        {s === "maintenance" ? "Resume" : "Pause"}
+                      </Button>
                     )}
-                    {generatingDescription ? 'Generating...' : 'AI Generate'}
+                    {s !== "inactive" && (
+                      <Button size="sm" variant="ghost" icon={ExternalLink} onClick={() => navigate(`/vehicle/${v.id}`)} aria-label="View public listing">
+                        View
+                      </Button>
+                    )}
+                    <Button size="sm" variant="ghost" icon={Trash2} className="ml-auto text-muted-foreground hover:text-destructive" onClick={() => setToDelete(v)} aria-label={`Delete ${v.make} ${v.model}`} />
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Editor */}
+      <Modal
+        size="lg"
+        open={open}
+        onClose={() => !saving && setOpen(false)}
+        title={editing ? `Edit ${editing.make} ${editing.model}` : "Add a vehicle"}
+        description={editing ? "Changes are visible to customers right away." : "New listings are reviewed by an admin before they go live."}
+        footer={
+          <>
+            <Button onClick={() => setOpen(false)} disabled={saving}>
+              Cancel
+            </Button>
+            <Button variant="primary" type="submit" form="vehicle-form" loading={saving}>
+              {editing ? "Save changes" : "Submit for review"}
+            </Button>
+          </>
+        }
+      >
+        <form id="vehicle-form" onSubmit={save} className="space-y-6" noValidate>
+          <section>
+            <p className="af-label mb-3">Basics</p>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Field label="Make" error={errors.make}>
+                <input className={fieldCls} value={form.make} onChange={(e) => set("make", e.target.value)} placeholder="Toyota" />
+              </Field>
+              <Field label="Model" error={errors.model}>
+                <input className={fieldCls} value={form.model} onChange={(e) => set("model", e.target.value)} placeholder="RAV4" />
+              </Field>
+              <Field label="Year" error={errors.year}>
+                <input className={fieldCls} inputMode="numeric" value={form.year} onChange={(e) => set("year", e.target.value.replace(/\D/g, "").slice(0, 4))} />
+              </Field>
+              <Field label="Body type">
+                <select className={fieldCls} value={form.type} onChange={(e) => set("type", e.target.value)}>
+                  {TYPES.map((t) => (
+                    <option key={t} value={t}>
+                      {label(t)}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Plate number" error={errors.plate}>
+                <input className={`${fieldCls} uppercase`} value={form.plate} onChange={(e) => set("plate", e.target.value.toUpperCase())} placeholder="RAD 123 A" />
+              </Field>
+              <Field label="Colour">
+                <input className={fieldCls} value={form.color} onChange={(e) => set("color", e.target.value)} placeholder="Silver" />
+              </Field>
+              <Field label="Seats" error={errors.seats}>
+                <input className={fieldCls} inputMode="numeric" value={form.seats} onChange={(e) => set("seats", e.target.value.replace(/\D/g, "").slice(0, 2))} />
+              </Field>
+              <Field label="Transmission">
+                <select className={fieldCls} value={form.transmission} onChange={(e) => set("transmission", e.target.value)}>
+                  <option value="automatic">Automatic</option>
+                  <option value="manual">Manual</option>
+                </select>
+              </Field>
+              <Field label="Fuel">
+                <select className={fieldCls} value={form.fuel} onChange={(e) => set("fuel", e.target.value)}>
+                  {["gasoline", "diesel", "hybrid", "electric"].map((f) => (
+                    <option key={f} value={f}>
+                      {label(f)}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+          </section>
+
+          <section>
+            <p className="af-label mb-3">Listing</p>
+            <div className="grid items-end gap-3 sm:grid-cols-[auto_1fr]">
+              <Tabs<"rent" | "sale">
+                label="Listing type"
+                value={form.listing}
+                onChange={(v) => set("listing", v)}
+                options={[
+                  { value: "rent", label: "For rent" },
+                  { value: "sale", label: "For sale" },
+                ]}
+              />
+              <Field label={form.listing === "rent" ? "Daily price (RWF)" : "Asking price (RWF)"} error={errors.price}>
+                <input className={fieldCls} inputMode="numeric" value={form.price} onChange={(e) => set("price", e.target.value.replace(/[^\d]/g, ""))} placeholder={form.listing === "rent" ? "45000" : "18000000"} />
+              </Field>
+            </div>
+          </section>
+
+          <section>
+            <div className="mb-3 flex items-center justify-between">
+              <p className="af-label">Description</p>
+              <Button size="sm" variant="ghost" icon={Sparkles} loading={writing} onClick={writeDescription}>
+                Write it for me
+              </Button>
+            </div>
+            <textarea
+              className={`${fieldCls} h-28 resize-y py-2`}
+              value={form.description}
+              onChange={(e) => set("description", e.target.value)}
+              placeholder="Condition, what's included, rules for pick-up…"
+              maxLength={2000}
+              aria-label="Description"
+            />
+          </section>
+
+          <section>
+            <p className="af-label mb-3">Features</p>
+            <div className="flex flex-wrap gap-1.5">
+              {form.features.map((f) => (
+                <span key={f} className="inline-flex h-7 items-center gap-1 rounded-full border border-border pl-2.5 pr-1 text-[12px]">
+                  {f}
+                  <button type="button" aria-label={`Remove ${f}`} onClick={() => set("features", form.features.filter((x) => x !== f))} className="grid size-5 place-items-center rounded-full hover:bg-muted">
+                    <X className="size-3" />
+                  </button>
+                </span>
+              ))}
+              <input
+                className="h-7 min-w-[180px] flex-1 bg-transparent px-1 text-[12.5px] outline-none placeholder:text-muted-foreground"
+                value={featureInput}
+                onChange={(e) => setFeatureInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === ",") {
+                    e.preventDefault();
+                    addFeature(featureInput);
+                  } else if (e.key === "Backspace" && !featureInput && form.features.length) {
+                    set("features", form.features.slice(0, -1));
+                  }
+                }}
+                onBlur={() => addFeature(featureInput)}
+                placeholder={form.features.length ? "Add another…" : "Bluetooth, Air conditioning, Reverse camera… (press Enter)"}
+                aria-label="Add feature"
+              />
+            </div>
+          </section>
+
+          <section>
+            <div className="mb-3 flex items-center justify-between">
+              <p className="af-label">Pick-up location</p>
+              <Button size="sm" variant="ghost" icon={LocateFixed} onClick={locate}>
+                Use my location
+              </Button>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-[2fr_1fr_1fr]">
+              <Field label="Address or area">
+                <input className={fieldCls} value={form.address} onChange={(e) => set("address", e.target.value)} placeholder="Kimihurura, Kigali" />
+              </Field>
+              <Field label="Latitude" error={errors.lat}>
+                <input className={fieldCls} value={form.lat} onChange={(e) => set("lat", e.target.value)} placeholder="-1.9441" />
+              </Field>
+              <Field label="Longitude">
+                <input className={fieldCls} value={form.lng} onChange={(e) => set("lng", e.target.value)} placeholder="30.0619" />
+              </Field>
+            </div>
+          </section>
+
+          <section>
+            <p className="af-label mb-3">
+              Photos <span className="normal-case tracking-normal">({photoCount}/{MAX_PHOTOS})</span>
+            </p>
+            <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
+              {form.keptImages.map((src) => (
+                <div key={src} className="group relative aspect-[4/3] overflow-hidden rounded-[6px] bg-muted">
+                  <img src={resolveImage(src)} alt="" className="size-full object-cover" />
+                  <button type="button" onClick={() => set("keptImages", form.keptImages.filter((x) => x !== src))} aria-label="Remove photo" className="absolute right-1 top-1 grid size-6 place-items-center rounded-full bg-black/60 text-white opacity-0 transition group-hover:opacity-100 focus:opacity-100">
+                    <X className="size-3.5" />
                   </button>
                 </div>
-                <textarea
-
-                  name="description"
-                  value={form.description}
-                  onChange={handleInputChange}
-                  className="w-full border px-3 py-2 rounded"
-                  placeholder="Brief description of the vehicle ..."
-                  rows={2}
-                />
-              </div>
-              {/* Images */}
-              <div className="mb-4">
-                <label className="block text-sm font-medium mb-1">Vehicle Images * (1-5 images)</label>
-                <div className="border-dashed border-2 border-gray-300 rounded-lg p-4 flex flex-col items-center justify-center">
-                  <input
-                    type="file"
-                    multiple
-                    accept="image/png,image/jpeg,image/jpg,image/gif"
-                    onChange={handleImageChange}
-                    id="vehicle-images"
-                  />
-                  <label htmlFor="vehicle-images" className="cursor-pointer flex flex-col items-center">
-                    <span className="text-3xl text-gray-400 mb-2">📷</span>
-                    <span className="text-gray-500 text-sm">Click to upload images or drag and drop</span>
-                    <span className="text-xs text-gray-400 mt-1">PNG, JPG, GIF up to 10MB each (max 5 images)</span>
-                  </label>
-                  {form.images.length > 0 && (
-                    <div className="mt-3 w-full">
-                      <p className="text-sm font-medium text-gray-700 mb-2">{form.images.length} image(s) selected:</p>
-                      <div className="space-y-1">
-                        {form.images.map((file, idx) => (
-                          <div key={idx} className="text-xs text-gray-600 bg-gray-50 px-2 py-1 rounded">
-                            {file.name} ({(file.size / 1024 / 1024).toFixed(2)} MB)
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+              ))}
+              {previews.map((src, i) => (
+                <div key={src} className="group relative aspect-[4/3] overflow-hidden rounded-[6px] bg-muted">
+                  <img src={src} alt="" className="size-full object-cover" />
+                  <span className="absolute bottom-1 left-1 rounded bg-black/60 px-1.5 text-[10px] text-white">New</span>
+                  <button type="button" onClick={() => setFiles((cur) => cur.filter((_, j) => j !== i))} aria-label="Remove photo" className="absolute right-1 top-1 grid size-6 place-items-center rounded-full bg-black/60 text-white opacity-0 transition group-hover:opacity-100 focus:opacity-100">
+                    <X className="size-3.5" />
+                  </button>
                 </div>
-              </div>
-              {editingId && (
-                <div className="mb-4 border-t pt-4">
-                  <h3 className="text-sm font-semibold text-gray-800 mb-2">Tracking Devices</h3>
-                  {newDeviceKey && (
-                    <div className="mb-3 p-3 bg-yellow-50 border border-yellow-200 rounded text-xs text-yellow-800">
-                      <div className="font-semibold mb-1">New Device Key (save this now)</div>
-                      <code className="break-all">{newDeviceKey}</code>
-                    </div>
-                  )}
-                  <div className="flex flex-col sm:flex-row gap-2 mb-3">
-                    <input
-                      value={deviceLabel}
-                      onChange={(e) => setDeviceLabel(e.target.value)}
-                      className="flex-1 border px-3 py-2 rounded"
-                      placeholder="Device label (e.g., OBD Tracker)"
-                    />
-                    <button
-                      type="button"
-                      onClick={generateDeviceKey}
-                      disabled={deviceKeyLoading}
-                      className="px-4 py-2 rounded bg-blue-700 text-white text-sm hover:bg-blue-800 disabled:opacity-50"
-                    >
-                      {deviceKeyLoading ? 'Generating...' : 'Generate Key'}
-                    </button>
-                  </div>
-                  {deviceList.length === 0 ? (
-                    <div className="text-xs text-gray-500">No devices registered yet.</div>
-                  ) : (
-                    <div className="space-y-2">
-                      {deviceList.map((d) => (
-                        <div key={d.id} className="flex items-center justify-between text-xs bg-gray-50 border rounded px-3 py-2">
-                          <div>
-                            <div className="font-semibold">{d.label || 'Unnamed device'}</div>
-                            <div className="text-gray-500">
-                              Last seen: {d.last_seen ? new Date(d.last_seen).toLocaleString() : 'Never'}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <span className={`px-2 py-0.5 rounded ${d.is_active ? 'bg-green-100 text-green-700' : 'bg-gray-200 text-gray-600'}`}>
-                              {d.is_active ? 'Active' : 'Revoked'}
-                            </span>
-                            {d.is_active && (
-                              <button
-                                type="button"
-                                onClick={() => revokeDeviceKey(d.id)}
-                                className="text-red-600 hover:underline"
-                              >
-                                Revoke
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-              {/* Price per Day or Selling Price */}
-              {form.listing_type === 'rent' && (
-                <div className="mb-4">
-                  <label className="block text-sm font-medium mb-1">Price per Day ($) *</label>
-                  <input
-                    name="dailyRate"
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={form.dailyRate}
-                    onChange={handleInputChange}
-                    className="w-full border px-3 py-2 rounded"
-                    placeholder="e.g., 45"
-                    required={form.listing_type === 'rent'}
-                  />
-                </div>
-              )}
-              {form.listing_type === 'sale' && (
-                <div className="mb-4">
-                  <label className="block text-sm font-medium mb-1">Selling Price ($) *</label>
-                  <input
-                    name="selling_price"
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={form.selling_price}
-                    onChange={handleInputChange}
-                    className="w-full border px-3 py-2 rounded"
-                    placeholder="e.g., 15000"
-                    required={form.listing_type === 'sale'}
-                  />
-                </div>
-              )}
-              <div className="flex justify-end gap-3">
+              ))}
+              {photoCount < MAX_PHOTOS && (
                 <button
                   type="button"
-                  className="px-6 py-2 rounded bg-gray-200 text-gray-700 font-semibold hover:bg-gray-300"
-                  onClick={() => {
-                    setShowModal(false);
-                    setForm(initialForm);
-                    setUploadError(null);
-                    setEditingId(null); // Reset edit mode
-                    setDeviceList([]);
-                    setNewDeviceKey(null);
-                  }}
+                  onClick={() => fileRef.current?.click()}
+                  className="grid aspect-[4/3] place-items-center rounded-[6px] border border-dashed border-border text-muted-foreground transition hover:border-foreground/40 hover:text-foreground"
                 >
-                  Cancel
+                  <span className="flex flex-col items-center gap-1 text-[11.5px]">
+                    <ImagePlus className="size-5" strokeWidth={1.6} /> Add photos
+                  </span>
                 </button>
-                <button
-                  type="submit"
-                  disabled={alertsSaving}
-                  className="px-6 py-2 rounded bg-blue-700 text-white font-semibold hover:bg-blue-800 disabled:opacity-60"
-                >
-                  {alertsSaving ? 'Saving...' : (editingId ? 'Update Vehicle' : 'Add Vehicle')}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-    </div>
+              )}
+            </div>
+            <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => { pickFiles(e.target.files); e.target.value = ""; }} />
+            <p className="mt-2 text-[11.5px] text-muted-foreground">The first photo is the cover. JPG or PNG, up to 10 MB each.</p>
+          </section>
+        </form>
+      </Modal>
+
+      {/* Delete confirm */}
+      <Modal
+        size="sm"
+        open={!!toDelete}
+        onClose={() => setToDelete(null)}
+        title={toDelete ? `Delete ${toDelete.make} ${toDelete.model}?` : ""}
+        description={toDelete?.license_plate}
+        footer={
+          <>
+            <Button onClick={() => setToDelete(null)}>Keep it</Button>
+            <Button variant="primary" className="!bg-destructive !text-white" loading={busy === toDelete?.id} onClick={remove}>
+              Delete vehicle
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[13px] text-muted-foreground">The listing and its photos are removed. Cars with open bookings can't be deleted — finish or cancel those first.</p>
+      </Modal>
+    </Page>
   );
 };
 
-export default VehiclesPage;
+export default VehiclesManagementPage;
